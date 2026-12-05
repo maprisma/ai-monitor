@@ -1,0 +1,271 @@
+import 'package:flutter/material.dart';
+import 'package:maprisma_ui/settings.dart';
+
+import '../app_state.dart';
+import '../i18n.dart';
+
+/// Settings page built with `maprisma_ui` COSMIC-style settings primitives.
+///
+/// Covers:
+/// - Language (System + 8 languages)
+/// - Keep history (30, 90, 365 days, Forever)
+/// - Topics (Recorded switch per topic keyed by UTF-8 hex ID + two-step "Also delete its N tasks…")
+/// - Assistants may read the history (opt-in, off by default, asks once more before turning on,
+///   updated Known Low #2 hint)
+/// - Clear all history (two-step confirm; finished works only)
+class MonitorSettingsPage extends StatelessWidget {
+  const MonitorSettingsPage({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final configBlocked = state.settingsProblem != null;
+
+    final langChoices = <(String, String)>[
+      ('auto', i18n.tr('languageSystem')),
+      for (final code in supportedLanguageCodes)
+        (code, languageNativeNames[code] ?? code),
+    ];
+
+    final retentionChoices = <(int?, String)>[
+      (30, i18n.trn('keepDays', 30)),
+      (90, i18n.trn('keepDays', 90)),
+      (365, i18n.trn('keepDays', 365)),
+      (null, i18n.tr('keepForever')),
+    ];
+
+    return SettingsPage(
+      title: i18n.tr('settings'),
+      actions: [
+        TextButton.icon(
+          onPressed: state.goBack,
+          icon: const Icon(Icons.arrow_back, size: 16),
+          label: Text('${i18n.tr('back')} · ⌫'),
+        ),
+      ],
+      children: [
+        if (state.settingsProblem != null)
+          Card(
+            color: scheme.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                state.settingsProblem!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onErrorContainer,
+                ),
+              ),
+            ),
+          ),
+        if (state.settingsMessage != null)
+          Card(
+            color: state.settingsError
+                ? scheme.errorContainer
+                : scheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                state.settingsMessage!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: state.settingsError
+                      ? scheme.onErrorContainer
+                      : scheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        // General: Language
+        SettingsSection(
+          title: i18n.tr('generalSection'),
+          children: [
+            SettingsChoice<String>(
+              title: i18n.tr('language'),
+              description: i18n.tr('languageHint'),
+              value: i18n.languageSetting,
+              choices: langChoices,
+              onChanged: state.setLanguage,
+            ),
+          ],
+        ),
+        // History & data: Keep history, Assistants may read the history, Clear all
+        SettingsSection(
+          title: i18n.tr('historySection'),
+          children: [
+            SettingsChoice<int?>(
+              title: i18n.tr('keepHistory'),
+              description: i18n.tr('keepHint'),
+              value: retentionChoices.any((c) => c.$1 == state.retentionDays)
+                  ? state.retentionDays
+                  : 365,
+              choices: retentionChoices,
+              onChanged: configBlocked ? null : state.setRetention,
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsToggle(
+                  title: i18n.tr('readHistoryTitle'),
+                  description: i18n.tr('readHistoryHint'),
+                  value: state.allowAgentsReadHistory,
+                  onChanged: configBlocked ? null : state.toggleReadHistory,
+                ),
+                if (state.confirmReadHistory)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                    child: Card(
+                      color: scheme.secondaryContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              i18n.tr('readHistoryConfirmHint'),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                FilledButton(
+                                  key: const ValueKey('confirm-read-history-btn'),
+                                  onPressed: state.confirmEnableReadHistory,
+                                  child: Text(i18n.tr('readHistoryReally')),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () {
+                                    state.clearConfirmPrompts();
+                                    state.refreshAll();
+                                  },
+                                  child: Text(i18n.tr('closeCard')),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            SettingsItem(
+              title: i18n.tr('clearAll'),
+              description: state.confirmClearAll
+                  ? i18n.tr('clearConfirmHint')
+                  : i18n.tr('clearHint'),
+              trailing: FilledButton.tonal(
+                key: const ValueKey('clear-all-btn'),
+                style: state.confirmClearAll
+                    ? FilledButton.styleFrom(
+                        backgroundColor: scheme.errorContainer,
+                        foregroundColor: scheme.onErrorContainer,
+                      )
+                    : null,
+                onPressed: state.requestOrConfirmClearAll,
+                child: Text(
+                  state.confirmClearAll
+                      ? i18n.tr('clearReally')
+                      : i18n.tr('clearAll'),
+                ),
+              ),
+            ),
+          ],
+        ),
+        // Topics: per-topic Recorded switch (hex ID) + optional two-step delete
+        SettingsSection(
+          title: i18n.tr('topicsTitle'),
+          note: state.topicMessage ?? i18n.tr('topicsHint'),
+          children: [
+            if (state.topics.isEmpty)
+              SettingsItem(
+                title: i18n.tr('topicsEmpty'),
+              )
+            else
+              for (final row in state.topics)
+                _TopicRowItem(
+                  row: row,
+                  state: state,
+                  disabled: configBlocked,
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _TopicRowItem extends StatelessWidget {
+  const _TopicRowItem({
+    required this.row,
+    required this.state,
+    required this.disabled,
+  });
+
+  final TopicRow row;
+  final AppState state;
+  final bool disabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final confirmingDelete = state.confirmDeleteTopicHex == row.id;
+    final subtitle = row.works > 0
+        ? '${i18n.trn('worksN', row.works)} · ${row.muted ? i18n.tr('topicNotRecorded') : i18n.tr('topicRecorded')}'
+        : (row.muted ? i18n.tr('topicNotRecorded') : i18n.tr('topicRecorded'));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsItem(
+          title: row.topic,
+          description: subtitle,
+          trailing: Switch(
+            key: ValueKey('topic-switch-${row.id}'),
+            value: !row.muted,
+            onChanged: disabled
+                ? null
+                : (recorded) =>
+                    state.setTopicRecordedByHex(row.id, recorded: recorded),
+          ),
+        ),
+        if (row.muted && row.works > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (confirmingDelete) ...[
+                  Text(
+                    i18n.tr('topicDeleteHint'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                OutlinedButton(
+                  key: ValueKey('topic-delete-${row.id}'),
+                  style: confirmingDelete
+                      ? OutlinedButton.styleFrom(
+                          foregroundColor: scheme.error,
+                          side: BorderSide(color: scheme.error),
+                        )
+                      : null,
+                  onPressed: () => state.requestOrConfirmDeleteTopicByHex(row.id),
+                  child: Text(
+                    confirmingDelete
+                        ? i18n.trn('topicDeleteReally', row.works)
+                        : i18n.trn('topicDeleteN', row.works),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}

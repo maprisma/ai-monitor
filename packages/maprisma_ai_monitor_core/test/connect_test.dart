@@ -1,0 +1,429 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  late Directory tempHome;
+  late Directory binDir;
+  late Map<String, String> env;
+  late List<String> fakeServerCmd;
+
+  void installFakeBin(String name) {
+    final f = File(p.join(binDir.path, name))..writeAsStringSync('#!/bin/sh\n');
+    chmodPath(f.path, 0x1ed); // 0755
+  }
+
+  setUp(() {
+    tempHome = createPrivateTempDirectory(prefix: 'aim-conn-test-');
+    binDir = Directory(p.join(tempHome.path, 'bin'))..createSync();
+    env = {
+      'HOME': tempHome.path,
+      'XDG_CONFIG_HOME': p.join(tempHome.path, '.config'),
+      'XDG_DATA_HOME': p.join(tempHome.path, '.local', 'share'),
+      'PATH': binDir.path,
+    };
+    fakeServerCmd = [p.join(tempHome.path, 'opt', 'bin', appMcpBinaryName)];
+  });
+
+  tearDown(() {
+    if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+  });
+
+  group('Detection, paths, and manual agents', () {
+    test('detect returns all 8 agents in fixed order; gemini requires its binary', () {
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      Directory(p.join(tempHome.path, '.gemini', 'antigravity-cli')).createSync(recursive: true);
+
+      final list = detectAgents(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(list.map((a) => a['id']).toList(), [
+        'claude',
+        'agy',
+        'gemini',
+        'opencode',
+        'copilot',
+        'lmstudio',
+        'codex',
+        'goose',
+      ]);
+      final byId = {for (final a in list) a['id'] as String: a};
+      expect(byId['claude']!['installed'], isTrue);
+      expect(byId['agy']!['installed'], isTrue);
+      expect(byId['gemini']!['installed'], isFalse); // ~/.gemini alone does not count!
+
+      installFakeBin('gemini');
+      final list2 = detectAgents(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(list2.firstWhere((a) => a['id'] == 'gemini')['installed'], isTrue);
+    });
+
+    test('manual agents detect TOML/YAML entries and refuse auto-connect/disconnect', () {
+      final codexDir = Directory(p.join(tempHome.path, '.codex'))..createSync();
+      File(p.join(codexDir.path, 'config.toml')).writeAsStringSync(
+        '[mcp_servers.ai-monitor]\ncommand = "/bin/true"\nargs = []\n',
+      );
+      final gooseDir = Directory(p.join(tempHome.path, '.config', 'goose'))
+        ..createSync(recursive: true);
+      File(p.join(gooseDir.path, 'config.yaml')).writeAsStringSync(
+        'extensions:\n  ai-monitor:\n    enabled: true\n',
+      );
+
+      final detected = {
+        for (final a in detectAgents(
+          home: tempHome.path,
+          environment: env,
+          serverCommandOverride: fakeServerCmd,
+        ))
+          a['id'] as String: a,
+      };
+      expect(detected['codex']!['connected'], isTrue);
+      expect(detected['goose']!['connected'], isTrue);
+
+      expect(
+        () => connectAgent('codex', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>()),
+      );
+      expect(
+        () => disconnectAgent('goose', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>()),
+      );
+    });
+  });
+
+  group('Byte-identical JSON span editing, entry shapes, and shared GEMINI.md', () {
+    test('existing config and rule files are byte-identical after connect + disconnect', () {
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      final cfgFile = File(p.join(tempHome.path, '.claude.json'));
+      const originalJson = '{\n  "theme": "dark",\n  "mcpServers": {\n    "other": {"command": "/bin/x"}\n  },\n  "last": 1\n}\n';
+      cfgFile.writeAsStringSync(originalJson);
+      chmodPath(cfgFile.path, 0x1a0); // 0640 preserved
+
+      final ruleFile = File(p.join(tempHome.path, '.claude', 'CLAUDE.md'));
+      const originalRule = '# My rules\nKeep it concise.\n';
+      ruleFile.writeAsStringSync(originalRule);
+
+      final connected = connectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(connected['connected'], isTrue);
+      expect(connected['rule'], isTrue);
+      expect(connected['server_source'], 'app');
+
+      // Backup created once (0600) with original content.
+      final bak = File('${cfgFile.path}$backupSuffix');
+      expect(bak.existsSync(), isTrue);
+      expect(bak.readAsStringSync(), originalJson);
+      expect(fileIdentity(bak.path, noFollow: true)!.mode & 0xfff, 0x180);
+      expect(fileIdentity(cfgFile.path, noFollow: true)!.mode & 0xfff, 0x1a0);
+
+      // Verify entry shape for claude.
+      final parsed = jsonDecode(cfgFile.readAsStringSync()) as Map<String, dynamic>;
+      final entry = parsed['mcpServers']['ai-monitor'] as Map<String, dynamic>;
+      expect(entry['type'], 'stdio');
+      expect(entry['command'], fakeServerCmd.first);
+      expect(entry['args'], isEmpty);
+      expect(entry['env'], isEmpty);
+
+      // Second connect is a no-op.
+      final again = connectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(again['connected'], isTrue);
+
+      // Disconnect restores byte-identical content without warning.
+      final disc = disconnectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(disc['connected'], isFalse);
+      expect(disc['rule'], isFalse);
+      expect(disc.containsKey('warning'), isFalse);
+      expect(cfgFile.readAsStringSync(), originalJson);
+      expect(ruleFile.readAsStringSync(), originalRule);
+    });
+
+    test('newly created files are deleted on disconnect and container shapes match per agent', () {
+      installFakeBin('opencode');
+      installFakeBin('copilot');
+      installFakeBin('lms');
+
+      final oc = connectAgent('opencode', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final ocFile = File(oc['config_path'] as String);
+      final ocJson = jsonDecode(ocFile.readAsStringSync()) as Map<String, dynamic>;
+      expect(ocJson['mcp']['ai-monitor'], {'type': 'local', 'command': fakeServerCmd, 'enabled': true});
+
+      // OpenCode disabled entry shows disconnected and is re-enabled on connect.
+      ocFile.writeAsStringSync(
+        '${const JsonEncoder.withIndent('  ').convert({'mcp': {'ai-monitor': {'type': 'local', 'command': fakeServerCmd, 'enabled': false}}})}\n',
+      );
+      expect(
+        detectAgents(home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd)
+            .firstWhere((a) => a['id'] == 'opencode')['connected'],
+        isFalse,
+      );
+      connectAgent('opencode', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(
+        (jsonDecode(ocFile.readAsStringSync()) as Map)['mcp']['ai-monitor']['enabled'],
+        isTrue,
+      );
+
+      disconnectAgent('opencode', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(ocFile.existsSync(), isFalse);
+
+      final cp = connectAgent('copilot', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final cpJson = jsonDecode(File(cp['config_path'] as String).readAsStringSync()) as Map<String, dynamic>;
+      expect(cpJson['mcpServers']['ai-monitor']['tools'], ['*']);
+
+      final lm = connectAgent('lmstudio', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(lm['rule'], isFalse);
+      expect(lm['rule_path'], isNull);
+    });
+
+    test('shared GEMINI.md stays while either agy or gemini remains connected', () {
+      installFakeBin('agy');
+      installFakeBin('gemini');
+
+      connectAgent('agy', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      connectAgent('gemini', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final geminiMd = File(p.join(tempHome.path, '.gemini', 'GEMINI.md'));
+      expect(geminiMd.existsSync(), isTrue);
+
+      disconnectAgent('agy', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(geminiMd.existsSync(), isTrue); // gemini still needs it
+
+      disconnectAgent('gemini', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(geminiMd.existsSync(), isFalse); // last one removed it
+    });
+  });
+
+  group('Plugin coexistence and AppImage path stability', () {
+    test('detects Omarchy plugin entry as connected, avoids duplicates, and disconnects cleanly', () {
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      final pluginLauncher = File(
+        p.join(tempHome.path, 'plugin', 'scripts', pluginMcpLauncherName),
+      )..createSync(recursive: true);
+
+      final cfgFile = File(p.join(tempHome.path, '.claude.json'));
+      cfgFile.writeAsStringSync(
+        '${const JsonEncoder.withIndent('  ').convert({
+          'mcpServers': {
+            'ai-monitor': {
+              'type': 'stdio',
+              'command': pluginLauncher.path,
+              'args': <String>[],
+              'env': <String, Object?>{},
+            },
+          },
+        })}\n',
+      );
+
+      final detected = detectAgents(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      ).firstWhere((a) => a['id'] == 'claude');
+      expect(detected['connected'], isTrue);
+      expect(detected['server_source'], 'plugin');
+      expect(detected['problem'], isNull);
+
+      // Connecting while plugin launcher exists keeps the live plugin entry without duplicating.
+      final kept = connectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(kept['connected'], isTrue);
+      expect(kept['server_source'], 'plugin');
+
+      // Removing the plugin script makes connect upgrade seamlessly to the app's binary.
+      pluginLauncher.deleteSync();
+      final upgraded = connectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(upgraded['connected'], isTrue);
+      expect(upgraded['server_source'], 'app');
+
+      // Disconnect cleans up cleanly.
+      final disc = disconnectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(disc['connected'], isFalse);
+    });
+
+    test('resolveServerCommand uses APPIMAGE when set and refuses /tmp/.mount_* paths', () {
+      final fakeAppImage = File(p.join(tempHome.path, 'Maprisma-AI-Monitor-0.1.0-x86_64.AppImage'))
+        ..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(fakeAppImage.path, 0x1ed);
+
+      final cmd = resolveServerCommand(
+        environment: {...env, 'APPIMAGE': fakeAppImage.path},
+        executableOverride: '/tmp/.mount_MaprisXYZ/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor',
+      );
+      expect(cmd, [fakeAppImage.path, 'mcp']);
+
+      expect(
+        () => resolveServerCommand(
+          environment: env,
+          executableOverride: '/tmp/.mount_MaprisXYZ/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor',
+        ),
+        throwsA(isA<ConnectError>()),
+      );
+    });
+  });
+
+  group('Security refusals, busy retries, undo, and guides', () {
+    test('refuses symlinked config/rule, foreign entry, bad JSON, group-writable, opencode.jsonc', () {
+      installFakeBin('claude');
+      installFakeBin('opencode');
+
+      // Symlinked rule stops connect BEFORE modifying ~/.claude.json.
+      final target = File(p.join(tempHome.path, 'decoy.md'))..writeAsStringSync('hi\n');
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      Link(p.join(tempHome.path, '.claude', 'CLAUDE.md')).createSync(target.path);
+      expect(
+        () => connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>()),
+      );
+      expect(File(p.join(tempHome.path, '.claude.json')).existsSync(), isFalse);
+      Link(p.join(tempHome.path, '.claude', 'CLAUDE.md')).deleteSync();
+
+      // Foreign ai-monitor entry is refused and untouched.
+      final cfg = File(p.join(tempHome.path, '.claude.json'))
+        ..writeAsStringSync('{"mcpServers":{"ai-monitor":{"command":"/usr/bin/other"}}}\n');
+      expect(
+        () => connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>()),
+      );
+      disconnectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(cfg.readAsStringSync(), contains('/usr/bin/other'));
+
+      // Group-writable config refused.
+      cfg.writeAsStringSync('{}\n');
+      chmodPath(cfg.path, 0x1b0);
+      expect(
+        () => connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>()),
+      );
+      chmodPath(cfg.path, 0x180);
+
+      // opencode.jsonc reports problem.
+      final ocDir = Directory(p.join(tempHome.path, '.config', 'opencode'))
+        ..createSync(recursive: true);
+      File(p.join(ocDir.path, 'opencode.jsonc')).writeAsStringSync('// comment\n{}\n');
+      expect(
+        () => connectAgent('opencode', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),
+        throwsA(isA<ConnectError>().having((e) => e.message, 'msg', contains('opencode.jsonc'))),
+      );
+    });
+
+    test('disconnect still removes MCP entry and returns warning when rule file is symlinked', () {
+      installFakeBin('claude');
+      connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final ruleFile = File(p.join(tempHome.path, '.claude', 'CLAUDE.md'));
+      final decoy = File(p.join(tempHome.path, 'other.md'))..writeAsStringSync(ruleBlockText);
+      ruleFile.deleteSync();
+      Link(ruleFile.path).createSync(decoy.path);
+
+      final disc = disconnectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(disc['connected'], isFalse);
+      expect(disc['warning'], isNotNull);
+    });
+
+    test('busy file retries once and succeeds, busy twice fails', () {
+      installFakeBin('claude');
+      final cfg = File(p.join(tempHome.path, '.claude.json'))..writeAsStringSync('{"a": 1}\n');
+      var hits = 0;
+      connectAgent(
+        'claude',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+        beforeReplace: (path) {
+          if (path == cfg.path && hits == 0) {
+            hits++;
+            cfg.writeAsStringSync('{"a": 1, "b": 2}\n');
+          }
+        },
+      );
+      expect(hits, 1);
+      expect(jsonDecode(cfg.readAsStringSync())['b'], 2);
+
+      // Busy twice -> throws ConnectError.
+      var busyCount = 0;
+      expect(
+        () => disconnectAgent(
+          'claude',
+          home: tempHome.path,
+          environment: env,
+          serverCommandOverride: fakeServerCmd,
+          beforeReplace: (path) {
+            if (path == cfg.path) {
+              busyCount++;
+              cfg.writeAsStringSync('${cfg.readAsStringSync()} ');
+            }
+          },
+        ),
+        throwsA(isA<ConnectError>().having((e) => e.message, 'msg', contains('busy'))),
+      );
+      expect(busyCount, 2);
+    });
+
+    test('undo reverses actions in LIFO order and respects partial changes', () {
+      installFakeBin('claude');
+      final rulePath = p.join(tempHome.path, '.claude', 'CLAUDE.md');
+      Directory(p.dirname(rulePath)).createSync(recursive: true);
+      File(rulePath).writeAsStringSync('$ruleBlockText\n'); // already had rule
+
+      connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final undone = undoAgentChange(home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd)!;
+      expect(undone['undone'], 'connect');
+      expect(undone['connected'], isFalse);
+      expect(undone['rule'], isTrue); // rule wasn't added by connect, so undo kept it!
+      expect(undoAgentChange(home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd), isNull);
+    });
+
+    test('every agent has a valid guide with absolute paths and non-empty snippet', () {
+      for (final id in connectAgentIds) {
+        final g = agentGuide(id, home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+        expect((g['title'] as String), isNotEmpty);
+        expect((g['steps'] as List), isNotEmpty);
+        expect((g['config_snippet'] as String), contains(fakeServerCmd.first));
+        if (id == 'lmstudio') {
+          expect(g['rule_text'], '');
+        } else {
+          expect((g['rule_text'] as String), contains(ruleStartMarker));
+        }
+      }
+    });
+  });
+}

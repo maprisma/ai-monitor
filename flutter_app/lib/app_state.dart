@@ -1,0 +1,802 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+
+import 'i18n.dart';
+import 'window.dart';
+
+/// Main top-level tabs matching the Omarchy plugin (`1`–`4`).
+enum MonitorTab { map, today, history, stats }
+
+/// One topic row shown in Settings → Topics, keyed by UTF-8 hex [id].
+typedef TopicRow = ({
+  String id,
+  String topic,
+  String key,
+  int works,
+  bool muted,
+});
+
+/// Central controller for Maprisma AI Monitor.
+///
+/// Privacy & performance discipline:
+/// - `detectAgents()` runs ONLY while [windowActive] is true (at open, explicit
+///   refresh, connect/disconnect/undo, and at most every 60 s while open).
+/// - DB/WAL/config mtime polling runs every 2 s while [windowActive] is true.
+/// - `autoCloseOrphans()` runs on startup and at most every 60 s while live works exist.
+/// - All inline confirm prompts are centrally cleared on navigation/refresh (Known Low #4).
+class AppState extends ChangeNotifier {
+  AppState({
+    String? dataDir,
+    String? configPath,
+    String? home,
+    Map<String, String>? environment,
+    List<String>? serverCommandOverride,
+    this.enableTimers = true,
+    this.persistUiPrefs = true,
+    int Function()? clock,
+    AiMonitorI18n? i18n,
+  }) : _dataDir = dataDir,
+       _configPath = configPath,
+       _home = home,
+       _environment = environment,
+       _serverCommandOverride = serverCommandOverride,
+       _clock = clock,
+       i18n = i18n ?? AiMonitorI18n();
+
+  final String? _dataDir;
+  final String? _configPath;
+  final String? _home;
+  final Map<String, String>? _environment;
+  final List<String>? _serverCommandOverride;
+  final bool enableTimers;
+  final bool persistUiPrefs;
+  final int Function()? _clock;
+  final AiMonitorI18n i18n;
+
+  Store? _store;
+  String? storeError;
+
+  // Navigation & overlays
+  MonitorTab tab = MonitorTab.map;
+  bool settingsOpen = false;
+  bool helpOpen = false;
+  String? selectedAgentId;
+  bool guideOpen = false;
+
+  // Inline confirm prompts (cleared centrally on navigation/external updates — Known Low #4)
+  bool confirmClearAll = false;
+  bool confirmReadHistory = false;
+  String? confirmDeleteTopicHex;
+
+  // Window visibility (agents are NEVER scanned while hidden/inactive)
+  bool _windowActive = true;
+  bool get windowActive => _windowActive;
+
+  // Data snapshots
+  Map<String, Object?> today = const {'day': '', 'live': <Object?>[], 'done': <Object?>[]};
+  Map<String, Object?> stats7 = const {
+    'period': '7d',
+    'totals': <String, Object?>{},
+    'by_agent': <Object?>[],
+    'by_topic': <Object?>[],
+    'by_billing': <Object?>[],
+    'daily': <Object?>[],
+  };
+  List<Map<String, Object?>> agents = const [];
+  Map<String, BillingSetting> billing = const {};
+  Map<String, Map<String, Object?>> guides = {};
+
+  // Settings & Topics state
+  int? retentionDays = defaultRetentionDays;
+  bool allowAgentsReadHistory = false;
+  String? settingsProblem;
+  String? settingsMessage;
+  bool settingsError = false;
+  List<TopicRow> topics = const [];
+  String? topicMessage;
+  bool topicError = false;
+
+  // History page state
+  int historyDays = 30;
+  String? historyTopic;
+  String? historyAgent;
+  List<Map<String, Object?>> historyDaysData = const [];
+  List<String> knownTopics = const [];
+  List<String> knownAgents = const [];
+
+  // Stats page state
+  String statsPeriod = '7d';
+  Map<String, Object?> statsData = const {
+    'period': '7d',
+    'totals': <String, Object?>{},
+    'by_agent': <Object?>[],
+    'by_topic': <Object?>[],
+    'by_billing': <Object?>[],
+    'daily': <Object?>[],
+  };
+
+  // Status feedback
+  String? mapMessage;
+  bool mapMessageError = false;
+  String? mapWarning;
+  bool undoAvailable = false;
+  String? billingMessage;
+  bool billingError = false;
+  String? exportMessage;
+  bool exportError = false;
+
+  // Live clock
+  int snapshotAtMs = DateTime.now().millisecondsSinceEpoch;
+  int nowMs = DateTime.now().millisecondsSinceEpoch;
+
+  // Polling bookkeeping
+  Timer? _pollTimer;
+  Timer? _clockTimer;
+  String _lastFileStamp = '';
+  String _lastSignature = '';
+  DateTime? _lastAgentsDetect;
+  DateTime? _lastOrphanCheck;
+  int detectCallsCount = 0;
+
+  String get resolvedDataDir =>
+      _store?.dataDir ?? _dataDir ?? defaultDataDir(environment: _environment);
+
+  List<Map<String, Object?>> get liveWorks =>
+      (today['live'] as List? ?? const []).cast<Map<String, Object?>>();
+
+  List<Map<String, Object?>> get doneToday =>
+      (today['done'] as List? ?? const []).cast<Map<String, Object?>>();
+
+  int get connectedCount => agents.where((a) => a['connected'] == true).length;
+
+  Map<String, Object?>? agentById(String? id) {
+    if (id == null) return null;
+    for (final a in agents) {
+      if (a['id'] == id) return a;
+    }
+    return null;
+  }
+
+  /// Initialize store, run startup orphan close & prune, load initial snapshot.
+  void init() {
+    if (persistUiPrefs) {
+      final prefs = AppUiPrefs.read(_environment);
+      final savedLang = prefs['language'];
+      if (savedLang is String && savedLang.isNotEmpty) {
+        i18n.setLanguage(savedLang);
+      }
+    }
+
+    try {
+      _store = openStore(
+        dataDir: _dataDir,
+        configPath: _configPath,
+        environment: _environment,
+        clock: _clock,
+      );
+      storeError = null;
+      _store!.autoCloseOrphans();
+      _lastOrphanCheck = DateTime.now();
+      _store!.prune();
+    } on StoreError catch (e) {
+      storeError = e.message;
+    }
+
+    _reloadWorkData(forcePageRefresh: true);
+    _reloadSettingsAndTopics();
+    if (_windowActive) {
+      refreshAgents(force: true);
+    }
+    _lastFileStamp = _computeFileStamp();
+
+    if (enableTimers) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _onPollTick());
+      _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) => _onClockTick());
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _clockTimer?.cancel();
+    _store?.close();
+    _store = null;
+    super.dispose();
+  }
+
+  /// Clear all open inline confirmation prompts (Known Low #4).
+  void clearConfirmPrompts() {
+    confirmClearAll = false;
+    confirmReadHistory = false;
+    confirmDeleteTopicHex = null;
+  }
+
+  void setWindowActive(bool active) {
+    if (_windowActive == active) return;
+    _windowActive = active;
+    if (!active) {
+      clearConfirmPrompts();
+    } else {
+      nowMs = DateTime.now().millisecondsSinceEpoch;
+      _onPollTick(forceReload: true);
+      refreshAgents(force: false);
+    }
+    notifyListeners();
+  }
+
+  void setTab(MonitorTab next) {
+    tab = next;
+    settingsOpen = false;
+    helpOpen = false;
+    clearConfirmPrompts();
+    if (next == MonitorTab.history) _reloadHistory();
+    if (next == MonitorTab.stats) _reloadStats();
+    notifyListeners();
+  }
+
+  void openSettings() {
+    helpOpen = false;
+    settingsOpen = true;
+    settingsMessage = null;
+    topicMessage = null;
+    clearConfirmPrompts();
+    _reloadSettingsAndTopics();
+    notifyListeners();
+  }
+
+  void openHelp() {
+    settingsOpen = false;
+    helpOpen = true;
+    clearConfirmPrompts();
+    notifyListeners();
+  }
+
+  /// Step back one level (Esc / Backspace). Returns `true` if handled internally.
+  bool goBack() {
+    if (helpOpen) {
+      helpOpen = false;
+      clearConfirmPrompts();
+      notifyListeners();
+      return true;
+    }
+    if (settingsOpen) {
+      settingsOpen = false;
+      clearConfirmPrompts();
+      notifyListeners();
+      return true;
+    }
+    if (tab == MonitorTab.map && selectedAgentId != null) {
+      selectedAgentId = null;
+      guideOpen = false;
+      billingMessage = null;
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  bool get hasSidePage =>
+      helpOpen || settingsOpen || (tab == MonitorTab.map && selectedAgentId != null);
+
+  void selectAgent(String? id) {
+    selectedAgentId = id;
+    guideOpen = false;
+    billingMessage = null;
+    if (id != null) {
+      final a = agentById(id);
+      if (a != null && a['mode'] == 'manual') {
+        ensureGuide(id);
+      }
+    }
+    notifyListeners();
+  }
+
+  void toggleGuide(String agentId) {
+    guideOpen = !guideOpen;
+    if (guideOpen) ensureGuide(agentId);
+    notifyListeners();
+  }
+
+  Map<String, Object?>? ensureGuide(String agentId) {
+    if (guides.containsKey(agentId)) return guides[agentId];
+    try {
+      final g = agentGuide(
+        agentId,
+        home: _home,
+        environment: _environment,
+        serverCommandOverride: _serverCommandOverride,
+      );
+      guides[agentId] = g;
+      return g;
+    } on ConnectError {
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------------ Polling
+
+  String _computeFileStamp() {
+    final s = _store;
+    final parts = <String>[];
+    if (s != null) {
+      for (final path in [s.dbPath, '${s.dbPath}-wal']) {
+        final st = FileStat.statSync(path);
+        parts.add('${st.modified.microsecondsSinceEpoch}:${st.size}');
+      }
+    }
+    final cfgPath = _configPath ?? defaultConfigPath(environment: _environment);
+    final cst = FileStat.statSync(cfgPath);
+    parts.add('${cst.modified.microsecondsSinceEpoch}:${cst.size}');
+    return parts.join('|');
+  }
+
+  void _onClockTick() {
+    if (!_windowActive || liveWorks.isEmpty) return;
+    nowMs = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+  }
+
+  void _onPollTick({bool forceReload = false}) {
+    if (!_windowActive) return;
+    final now = DateTime.now();
+
+    if (_store != null &&
+        liveWorks.isNotEmpty &&
+        (_lastOrphanCheck == null ||
+            now.difference(_lastOrphanCheck!) >= const Duration(seconds: 60))) {
+      _lastOrphanCheck = now;
+      try {
+        _store!.autoCloseOrphans();
+      } on StoreError {
+        // Ignore transient busy errors.
+      }
+    }
+
+    if (_lastAgentsDetect == null ||
+        now.difference(_lastAgentsDetect!) >= const Duration(seconds: 60)) {
+      refreshAgents(force: false);
+    }
+
+    final stamp = _computeFileStamp();
+    if (!forceReload && stamp == _lastFileStamp) return;
+    _lastFileStamp = stamp;
+
+    final prevSig = _lastSignature;
+    _reloadWorkData(forcePageRefresh: true);
+    _reloadSettingsAndTopics();
+    if (_lastSignature != prevSig) {
+      clearConfirmPrompts();
+    }
+    notifyListeners();
+  }
+
+  void _reloadWorkData({required bool forcePageRefresh}) {
+    final s = _store;
+    billing = readBilling(configPath: _configPath, environment: _environment);
+    if (s == null) return;
+    try {
+      today = todayReport(s);
+      stats7 = statsReport(s, period: '7d');
+      snapshotAtMs = DateTime.now().millisecondsSinceEpoch;
+      nowMs = snapshotAtMs;
+      storeError = null;
+      _lastSignature = snapshotSignature(today: today, stats7: stats7);
+      if (forcePageRefresh || tab == MonitorTab.history) _reloadHistory();
+      if (forcePageRefresh || tab == MonitorTab.stats) _reloadStats();
+    } on StoreError catch (e) {
+      storeError = e.message;
+    } on ReportError catch (e) {
+      storeError = e.message;
+    }
+  }
+
+  void _reloadSettingsAndTopics() {
+    final snap = readSettings(configPath: _configPath, environment: _environment);
+    retentionDays = snap.retentionDays;
+    allowAgentsReadHistory = snap.agentsReadHistory;
+    settingsProblem = snap.problem;
+
+    final mutedList = mutedTopicsFromConfig(
+      configPath: _configPath,
+      environment: _environment,
+    );
+    final mutedSet = mutedList.toSet();
+    final countsByKey = <String, ({String topic, int works})>{};
+    final s = _store;
+    if (s != null) {
+      try {
+        for (final row in s.topicCounts()) {
+          final key = row['key'] as String;
+          final rawTopic = (row['topic'] ?? defaultTopic).toString();
+          final display = rawTopic.isEmpty ? defaultTopic : rawTopic;
+          countsByKey[key] = (
+            topic: display,
+            works: (row['works'] as num?)?.toInt() ?? 0,
+          );
+        }
+      } on StoreError {
+        // Keep empty list on transient store error.
+      }
+    }
+    final allKeys = <String>{...countsByKey.keys, ...mutedSet}.toList()..sort();
+    topics = allKeys.map((key) {
+      final kept = countsByKey[key];
+      return (
+        id: topicKeyToHex(key),
+        topic: kept?.topic ?? key,
+        key: key,
+        works: kept?.works ?? 0,
+        muted: mutedSet.contains(key),
+      );
+    }).toList();
+  }
+
+  void _reloadHistory() {
+    final s = _store;
+    if (s == null) return;
+    try {
+      historyDaysData = historyReport(
+        s,
+        days: historyDays,
+        topic: historyTopic,
+        agent: historyAgent,
+      );
+      knownTopics = collectFilterValues(historyDaysData, 'topic', knownTopics);
+      knownAgents = collectFilterValues(historyDaysData, 'agent', knownAgents);
+    } on Object {
+      // Keep prior view on transient busy error.
+    }
+  }
+
+  void _reloadStats() {
+    final s = _store;
+    if (s == null) return;
+    if (statsPeriod == '7d') {
+      statsData = stats7;
+      return;
+    }
+    try {
+      statsData = statsReport(s, period: statsPeriod);
+    } on Object {
+      // Keep prior view on transient busy error.
+    }
+  }
+
+  // ------------------------------------------------------------------ Actions
+
+  void refreshAll() {
+    clearConfirmPrompts();
+    _reloadWorkData(forcePageRefresh: true);
+    _reloadSettingsAndTopics();
+    if (_windowActive) refreshAgents(force: true);
+    notifyListeners();
+  }
+
+  void refreshAgents({bool force = false}) {
+    if (!_windowActive) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastAgentsDetect != null &&
+        now.difference(_lastAgentsDetect!) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastAgentsDetect = now;
+    detectCallsCount++;
+    try {
+      agents = detectAgents(
+        home: _home,
+        environment: _environment,
+        serverCommandOverride: _serverCommandOverride,
+      );
+    } on ConnectError catch (e) {
+      mapMessage = i18n.tr('msgNotPossible', [e.message]);
+      mapMessageError = true;
+    }
+  }
+
+  void setLanguage(String langSetting) {
+    i18n.setLanguage(langSetting);
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) => p['language'] = langSetting, _environment);
+    }
+    notifyListeners();
+  }
+
+  void setRetention(int? days) {
+    clearConfirmPrompts();
+    try {
+      writeRetentionDays(days, configPath: _configPath, environment: _environment);
+      final pruned = _store?.prune() ?? 0;
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      settingsError = false;
+      settingsMessage = pruned > 0
+          ? i18n.trn('prunedN', pruned)
+          : i18n.tr('settingsSaved');
+    } on SettingsError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    } on StoreError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  /// Request turning read-history ON (requires second click confirmation) or
+  /// turn it OFF immediately.
+  void toggleReadHistory(bool wantOn) {
+    if (!wantOn) {
+      clearConfirmPrompts();
+      _applyReadHistory(false);
+      return;
+    }
+    // Switching ON asks once more in place.
+    clearConfirmPrompts();
+    confirmReadHistory = true;
+    notifyListeners();
+  }
+
+  void confirmEnableReadHistory() {
+    if (!confirmReadHistory) return;
+    clearConfirmPrompts();
+    _applyReadHistory(true);
+  }
+
+  void _applyReadHistory(bool allow) {
+    try {
+      writeAgentsReadHistory(
+        allow,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      _reloadSettingsAndTopics();
+      settingsError = false;
+      settingsMessage = i18n.tr('settingsSaved');
+    } on SettingsError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  /// Mute or unmute a topic identified strictly by its UTF-8 hex [topicHexId].
+  void setTopicRecordedByHex(String topicHexId, {required bool recorded}) {
+    clearConfirmPrompts();
+    final key = topicHexToKey(topicHexId);
+    if (key == null) return;
+    final display = topics
+        .where((t) => t.id == topicHexId)
+        .map((t) => t.topic)
+        .firstOrNull ?? key;
+    try {
+      writeMutedTopic(
+        key,
+        mute: !recorded,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      _reloadSettingsAndTopics();
+      topicError = false;
+      topicMessage = i18n.tr(recorded ? 'topicOnMsg' : 'topicOffMsg', [display]);
+    } on SettingsError catch (e) {
+      topicError = true;
+      topicMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  /// Two-step delete of finished works for a topic identified by UTF-8 hex [topicHexId].
+  void requestOrConfirmDeleteTopicByHex(String topicHexId) {
+    if (confirmDeleteTopicHex != topicHexId) {
+      clearConfirmPrompts();
+      confirmDeleteTopicHex = topicHexId;
+      notifyListeners();
+      return;
+    }
+    clearConfirmPrompts();
+    final key = topicHexToKey(topicHexId);
+    final s = _store;
+    if (key == null || s == null) return;
+    try {
+      final deleted = s.deleteTopic(key, confirm: true);
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      topicError = false;
+      topicMessage = i18n.trn('clearedN', deleted);
+    } on StoreError catch (e) {
+      topicError = true;
+      topicMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  /// Two-step Clear all history (finished tasks only; open tasks stay).
+  void requestOrConfirmClearAll() {
+    if (!confirmClearAll) {
+      clearConfirmPrompts();
+      confirmClearAll = true;
+      notifyListeners();
+      return;
+    }
+    clearConfirmPrompts();
+    final s = _store;
+    if (s == null) return;
+    try {
+      final deleted = s.clearAll();
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      settingsError = false;
+      settingsMessage = i18n.trn('clearedN', deleted);
+    } on StoreError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  void connect(String agentId) {
+    mapWarning = null;
+    try {
+      final res = connectAgent(
+        agentId,
+        home: _home,
+        environment: _environment,
+        serverCommandOverride: _serverCommandOverride,
+      );
+      final label = (res['label'] ?? agentId).toString();
+      mapMessage = i18n.tr('msgConnected', [label]);
+      mapMessageError = false;
+      undoAvailable = true;
+      refreshAgents(force: true);
+    } on ConnectError catch (e) {
+      mapMessage = i18n.tr('msgNotPossible', [e.message]);
+      mapMessageError = true;
+    }
+    notifyListeners();
+  }
+
+  void disconnect(String agentId) {
+    mapWarning = null;
+    try {
+      final res = disconnectAgent(
+        agentId,
+        home: _home,
+        environment: _environment,
+        serverCommandOverride: _serverCommandOverride,
+      );
+      final label = (res['label'] ?? agentId).toString();
+      mapMessage = i18n.tr('msgDisconnected', [label]);
+      mapMessageError = false;
+      mapWarning = res['warning'] as String?;
+      undoAvailable = true;
+      refreshAgents(force: true);
+    } on ConnectError catch (e) {
+      mapMessage = i18n.tr('msgNotPossible', [e.message]);
+      mapMessageError = true;
+    }
+    notifyListeners();
+  }
+
+  void undoLast() {
+    mapWarning = null;
+    try {
+      final res = undoAgentChange(
+        home: _home,
+        environment: _environment,
+        serverCommandOverride: _serverCommandOverride,
+      );
+      if (res == null) {
+        mapMessage = i18n.tr('msgNothingToUndo');
+        mapMessageError = false;
+        undoAvailable = false;
+      } else {
+        final label = (res['label'] ?? res['id'] ?? '').toString();
+        mapMessage = i18n.tr('msgUndone', [label]);
+        mapMessageError = false;
+        mapWarning = res['warning'] as String?;
+        undoAvailable = false;
+        refreshAgents(force: true);
+      }
+    } on ConnectError catch (e) {
+      mapMessage = i18n.tr('msgNotPossible', [e.message]);
+      mapMessageError = true;
+    }
+    notifyListeners();
+  }
+
+  void saveBilling(String agentId, {required String? type, String? plan}) {
+    try {
+      writeBilling(
+        agentId,
+        type: type,
+        plan: plan,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      billing = readBilling(configPath: _configPath, environment: _environment);
+      billingMessage = i18n.tr('billingSaved');
+      billingError = false;
+    } on SettingsError catch (e) {
+      billingMessage = e.message;
+      billingError = true;
+    }
+    notifyListeners();
+  }
+
+  void setHistoryFilters({
+    int? days,
+    String? topic,
+    bool clearTopic = false,
+    String? agent,
+    bool clearAgent = false,
+  }) {
+    if (days != null) historyDays = days;
+    if (clearTopic) {
+      historyTopic = null;
+    } else if (topic != null) {
+      historyTopic = topic;
+    }
+    if (clearAgent) {
+      historyAgent = null;
+    } else if (agent != null) {
+      historyAgent = agent;
+    }
+    _reloadHistory();
+    notifyListeners();
+  }
+
+  void setStatsPeriod(String period) {
+    if (!validPeriods.contains(period)) return;
+    statsPeriod = period;
+    _reloadStats();
+    notifyListeners();
+  }
+
+  /// Build plain text for *Copy as text* on the History page.
+  String buildHistoryPlainText() {
+    final buf = StringBuffer();
+    for (final day in historyDaysData) {
+      if (buf.isNotEmpty) buf.writeln();
+      buf.writeln(day['day'] ?? '');
+      final works = (day['works'] as List? ?? const []).cast<Map<String, Object?>>();
+      for (final w in works) {
+        final secs = (w['active_seconds'] as num?)?.toInt() ?? 0;
+        final meta = [
+          if (w['topic'] != null) w['topic'].toString(),
+          if (w['agent'] != null) w['agent'].toString(),
+          i18n.formatDuration(secs),
+        ].join(' · ');
+        buf.writeln('- ${w['title'] ?? ''} ($meta)');
+        final summary = w['summary'];
+        if (summary is String && summary.isNotEmpty) {
+          buf.writeln('  $summary');
+        }
+      }
+    }
+    return buf.toString();
+  }
+
+  void exportHistoryMarkdown({String? targetDir}) {
+    final s = _store;
+    if (s == null) return;
+    try {
+      final path = exportReport(
+        s,
+        days: historyDays,
+        targetDir: targetDir,
+        environment: _environment,
+      );
+      exportMessage = i18n.tr('savedTo', [path]);
+      exportError = false;
+    } on ReportError catch (e) {
+      exportMessage = i18n.tr('saveFailed', [e.message]);
+      exportError = true;
+    }
+    notifyListeners();
+  }
+}

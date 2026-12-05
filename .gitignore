@@ -1,0 +1,24 @@
+# Dart & Flutter
+.dart_tool/
+.packages
+build/
+pubspec_overrides.yaml
+**/pubspec_overrides.yaml
+flutter_app/linux/flutter/ephemeral/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Rust (optional bar/ applet)
+bar/target/
+
+# Release artifacts & local scratch
+dist/
+*.AppImage
+*.AppImage.sha256
+*.tar.gz
+*.tar.gz.sha256
+
+# Editor / OS
+.DS_Store
+*.swp
+*~

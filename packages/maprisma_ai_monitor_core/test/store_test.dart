@@ -1,0 +1,563 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+void main() {
+  late Directory tempHome;
+  late Map<String, String> env;
+  late String dataDir;
+  late int clockNow;
+
+  Store makeStore({
+    String? dir,
+    String? procRoot,
+    int? expectedUid,
+    Map<int, SchemaMigration>? migrations,
+    int targetSchemaVersion = schemaVersion,
+  }) => openStore(
+    dataDir: dir ?? dataDir,
+    environment: env,
+    clock: () => clockNow,
+    procRoot: procRoot ?? '/proc',
+    expectedUid: expectedUid,
+    migrations: migrations,
+    targetSchemaVersion: targetSchemaVersion,
+  );
+
+  setUp(() {
+    tempHome = createPrivateTempDirectory(prefix: 'aim-store-test-');
+    env = {
+      'HOME': tempHome.path,
+      'XDG_CONFIG_HOME': p.join(tempHome.path, '.config'),
+      'XDG_DATA_HOME': p.join(tempHome.path, '.local', 'share'),
+    };
+    dataDir = defaultDataDir(environment: env);
+    clockNow = 1796500000; // 2026-12-05T19:46:40Z
+  });
+
+  tearDown(() {
+    if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+  });
+
+  group('File security, permissions, and migrations', () {
+    test('default location, 0700/0600 modes, WAL, user_version=3', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      expect(store.dataDir, dataDir);
+      expect(fileIdentity(dataDir, noFollow: true)!.mode & 0xfff, 0x1c0);
+      expect(fileIdentity(store.dbPath, noFollow: true)!.mode & 0xfff, 0x180);
+      expect(store.userVersion, 3);
+      store.start('Check WAL');
+      final walInfo = fileIdentity('${store.dbPath}-wal', noFollow: true);
+      if (walInfo != null) {
+        expect(walInfo.mode & 0xfff, 0x180);
+      }
+    });
+
+    test('existing readable dir and loose DB file are tightened to 0700/0600', () {
+      Directory(dataDir).createSync(recursive: true);
+      chmodPath(dataDir, 0x1ed); // 0755
+      final dbPath = p.join(dataDir, dbFileName);
+      File(dbPath).writeAsBytesSync(const <int>[]);
+      chmodPath(dbPath, 0x1a4); // 0644
+
+      final store = makeStore();
+      addTearDown(store.close);
+      expect(fileIdentity(dataDir, noFollow: true)!.mode & 0xfff, 0x1c0);
+      expect(fileIdentity(dbPath, noFollow: true)!.mode & 0xfff, 0x180);
+    });
+
+    test('refuses symlinked, group-writable, foreign, or non-dir data dir', () {
+      final realDir = Directory(p.join(tempHome.path, 'real'))..createSync();
+      Directory(p.dirname(dataDir)).createSync(recursive: true);
+      Link(dataDir).createSync(realDir.path);
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+      Link(dataDir).deleteSync();
+
+      File(dataDir).writeAsStringSync('not a dir');
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+      File(dataDir).deleteSync();
+
+      Directory(dataDir).createSync();
+      chmodPath(dataDir, 0x1f8); // 0770
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+
+      chmodPath(dataDir, 0x1c0);
+      expect(
+        () => makeStore(expectedUid: fileOwnerUid + 1),
+        throwsA(isA<StoreError>()),
+      );
+    });
+
+    test('refuses symlinked or corrupt database and symlinked WAL', () {
+      Directory(dataDir).createSync(recursive: true);
+      chmodPath(dataDir, 0x1c0);
+      final target = File(p.join(tempHome.path, 'other.db'))..writeAsBytesSync(const []);
+      final dbPath = p.join(dataDir, dbFileName);
+      Link(dbPath).createSync(target.path);
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+      Link(dbPath).deleteSync();
+
+      File(dbPath).writeAsStringSync('this is definitely not sqlite');
+      chmodPath(dbPath, 0x180);
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+      File(dbPath).deleteSync();
+
+      final s = makeStore();
+      s.close();
+      final wal = '$dbPath-wal';
+      if (File(wal).existsSync()) File(wal).deleteSync();
+      Link(wal).createSync(target.path);
+      expect(() => makeStore(), throwsA(isA<StoreError>()));
+      Link(wal).deleteSync();
+    });
+
+    test('closed store raises StoreError', () {
+      final store = makeStore();
+      store.close();
+      expect(() => store.active(), throwsA(isA<StoreError>()));
+    });
+
+    test('additive migrations v1 -> v2 -> v3 and forward compatibility with v4', () {
+      // Create a v1 database manually with a legacy raw client name.
+      final dir = preparePrivateDir(dataDir);
+      final dbPath = prepareDbFiles(dir);
+      final rawDb = sqlite3.open(dbPath);
+      defaultMigrations[1]!(rawDb);
+      rawDb.execute('PRAGMA user_version = 1');
+      rawDb.execute(
+        "INSERT INTO works (id, title, topic, status, agent, started_at, updated_at, active_seconds) "
+        "VALUES ('w-1', 'Legacy task', 'Docs', 'done', 'claude-code', "
+        "'2026-12-05T10:00:00Z', '2026-12-05T10:05:00Z', 300)",
+      );
+      rawDb.dispose();
+
+      final store = makeStore();
+      expect(store.userVersion, 3);
+      final work = store.get('w-1')!;
+      expect(work['agent'], 'Claude Code');
+      expect(work['billing'], isNull);
+      store.close();
+
+      // Upgrade user_version to 4 (simulating a newer future version) and verify open as-is.
+      final futureDb = sqlite3.open(dbPath);
+      futureDb.execute('ALTER TABLE works ADD COLUMN future_col TEXT');
+      futureDb.execute('PRAGMA user_version = 4');
+      futureDb.dispose();
+
+      final reopened = makeStore();
+      addTearDown(reopened.close);
+      expect(reopened.userVersion, 4);
+      expect(reopened.get('w-1')!['title'], 'Legacy task');
+    });
+
+    test('custom migration hook runs additive steps in order', () {
+      final ran = <int>[];
+      final custom = Map<int, SchemaMigration>.from(defaultMigrations);
+      custom[4] = (db) {
+        ran.add(4);
+        db.execute('ALTER TABLE works ADD COLUMN extra_test TEXT');
+      };
+      final store = makeStore(migrations: custom, targetSchemaVersion: 4);
+      addTearDown(store.close);
+      expect(ran, [4]);
+      expect(store.userVersion, 4);
+    });
+  });
+
+  group('Work lifecycle, timing, notes, highlights, and billing', () {
+    test('active_seconds tracks active time minus paused time and finish while paused', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w = store.start('Draft newsletter', topic: 'Newsletter', agent: 'claude-code');
+      expect(w['id'].toString(), matches(RegExp(r'^w-\d{8}-\d{6}-[0-9a-f]{6}$')));
+      expect(w['agent'], 'Claude Code');
+      expect(w['active_seconds'], 0);
+
+      clockNow += 120;
+      expect(store.active().first['active_seconds'], 120);
+
+      final paused = store.update(workId: w['id'], status: 'paused', note: 'coffee break');
+      expect(paused['status'], 'paused');
+      expect(paused['active_seconds'], 120);
+
+      clockNow += 600; // paused time must not count
+      expect(store.active().first['active_seconds'], 120);
+
+      final resumed = store.update(workId: w['id'], status: 'active');
+      expect(resumed['status'], 'active');
+      clockNow += 60;
+
+      final done = store.finish(workId: w['id'], summary: 'Finished the draft.');
+      expect(done['status'], 'done');
+      expect(done['outcome'], 'done');
+      expect(done['active_seconds'], 180);
+
+      // Finish while paused + duration override clamped
+      final w2 = store.start('Short check');
+      clockNow += 90;
+      store.update(workId: w2['id'], status: 'paused');
+      clockNow += 500;
+      final done2 = store.finish(
+        workId: w2['id'],
+        summary: 'Done while paused.',
+        durationMinutes: 99999,
+      );
+      expect(done2['active_seconds'], maxDurationMinutes * 60);
+    });
+
+    test('title and summary required, default topic, invalid numbers rejected', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      expect(() => store.start('   '), throwsA(isA<StoreError>()));
+      final w = store.start('Task without topic');
+      expect(w['topic'], 'General');
+      expect(() => store.finish(workId: w['id'], summary: '  '), throwsA(isA<StoreError>()));
+      expect(
+        () => store.update(workId: w['id'], inputTokens: -1),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.update(workId: w['id'], costUsd: double.nan),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.update(workId: w['id'], outputTokens: true),
+        throwsA(isA<StoreError>()),
+      );
+    });
+
+    test('notes capped at 50 keeping start and newest; highlights newest 12, tags oldest 12', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      final w = store.start('Long work', tags: ['t0', 'T0', 't1']);
+      for (var i = 0; i < 60; i++) {
+        store.update(
+          workId: w['id'],
+          note: 'step $i',
+          addHighlights: ['h$i'],
+          addTags: ['tag$i'],
+        );
+      }
+      final loaded = store.get(w['id'])!;
+      final notes = (loaded['notes'] as List).cast<Map<String, Object?>>();
+      expect(notes.length, notesPerWork);
+      expect(notes.first['kind'], 'start');
+      expect(notes.last['text'], 'step 59');
+
+      final highlights = (loaded['highlights'] as List).cast<String>();
+      expect(highlights.length, maxHighlights);
+      expect(highlights.first, 'h48');
+      expect(highlights.last, 'h59');
+
+      final tags = (loaded['tags'] as List).cast<String>();
+      expect(tags.length, maxTags);
+      expect(tags.first, 't0');
+    });
+
+    test('log validates future started_at and copies billing snapshot at creation time', () {
+      writeBilling('claude', type: 'subscription', plan: 'Claude Max', environment: env);
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final logged = store.log(
+        'Plan trip',
+        'Picked hotels and train connections.',
+        agent: 'claude-code',
+        durationMinutes: 15,
+      );
+      expect(logged['billing'], 'subscription');
+      expect(logged['billing_plan'], 'Claude Max');
+      expect(logged['active_seconds'], 900);
+
+      // Changing billing later does not rewrite history.
+      writeBilling('claude', type: 'per_use', environment: env);
+      expect(store.get(logged['id'])!['billing'], 'subscription');
+
+      // Future started_at rejected.
+      final futureIso = DateTime.fromMillisecondsSinceEpoch(
+        (clockNow + 3600) * 1000,
+        isUtc: true,
+      ).toIso8601String();
+      expect(
+        () => store.log('Future', 'Nope', startedAt: futureIso),
+        throwsA(isA<StoreError>()),
+      );
+    });
+  });
+
+  group('Owner isolation & Known Low #3 (strict owner_starttime)', () {
+    test('explicit foreign ID and unknown ID return identical error without leaking details', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w1 = store.start('Secret A', ownerPid: 1001, ownerStarttime: 5000);
+      store.start('Secret B', ownerPid: 1002, ownerStarttime: 6000);
+
+      StoreError? errForeign;
+      StoreError? errUnknown;
+      try {
+        store.update(workId: w1['id'], note: 'peek', ownerPid: 1002, ownerStarttime: 6000);
+      } on StoreError catch (e) {
+        errForeign = e;
+      }
+      try {
+        store.update(workId: 'w-does-not-exist', note: 'peek', ownerPid: 1002, ownerStarttime: 6000);
+      } on StoreError catch (e) {
+        errUnknown = e;
+      }
+      expect(errForeign, isNotNull);
+      expect(errUnknown, isNotNull);
+      expect(errForeign!.message, errUnknown!.message);
+      expect(errForeign.message, isNot(contains('Secret A')));
+
+      // Known Low #3: missing ownerStarttime (null) must NOT match a row that has owner_starttime!
+      expect(
+        () => store.update(workId: w1['id'], note: 'hijack', ownerPid: 1001, ownerStarttime: null),
+        throwsA(
+          isA<StoreError>().having(
+            (e) => e.message,
+            'message',
+            'That work was not started in this connection.',
+          ),
+        ),
+      );
+      expect(
+        () => store.finish(summary: 'hijack', ownerPid: 1001, ownerStarttime: null),
+        throwsA(isA<StoreError>()),
+      );
+
+      // Muted topic cannot delete another connection's work.
+      writeMutedTopic('Private', mute: true, environment: env);
+      expect(
+        () => store.update(workId: w1['id'], topic: 'Private', ownerPid: 1002, ownerStarttime: 6000),
+        throwsA(
+          isA<StoreError>().having((e) => e is TopicMuted, 'isTopicMuted', isFalse),
+        ),
+      );
+      expect(store.get(w1['id']), isNotNull);
+    });
+
+    test('no open work for connection lists nothing of other connections', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      store.start('Other Work', ownerPid: 1001, ownerStarttime: 5000);
+      expect(
+        () => store.finish(summary: 'Done', ownerPid: 9999, ownerStarttime: 1234),
+        throwsA(
+          isA<StoreError>().having((e) => e.message, 'message', isNot(contains('Other Work'))),
+        ),
+      );
+    });
+  });
+
+  group('List, filters, report, auto-close, prune, clearAll, and muted topics', () {
+    test('query LIKE escaping, loose topic filter, and report without cutoff', () {
+      writeBilling('claude', type: 'subscription', plan: 'Pro', environment: env);
+      final store = makeStore();
+      addTearDown(store.close);
+
+      store.log(
+        'Fix 100% of _wild_ bugs',
+        'Escaped wildcards cleanly.',
+        topic: 'Q&A',
+        agent: 'Claude Code',
+        durationMinutes: 10,
+        inputTokens: 1000,
+        outputTokens: 500,
+        costUsd: 0.25,
+      );
+      // Old work 400 days ago
+      clockNow -= 400 * 86400;
+      store.log('Very old task', 'Archived.', topic: 'Archive', durationMinutes: 20);
+      clockNow += 400 * 86400;
+
+      expect(store.list(query: '100%').length, 1);
+      expect(store.list(query: '_wild_').length, 1);
+      expect(store.list(topic: 'QA').length, 1); // loose filter matches Q&A
+      expect(store.list(limit: 999).length, 1); // 400d old is outside default 7d
+
+      final repAll = store.report(days: null, groupBy: 'topic');
+      expect((repAll['totals'] as Map)['works'], 2);
+      expect((repAll['period'] as Map)['days'], isNull);
+      final byBilling = (repAll['by_billing'] as List).cast<Map<String, Object?>>();
+      expect(byBilling.any((b) => b['key'] == 'subscription' && b['plan'] == 'Pro'), isTrue);
+
+      final md = store.reportMarkdown(repAll);
+      expect(md, contains('Period: everything kept'));
+      expect(md, contains(r'Q\&A'));
+    });
+
+    test('autoCloseOwned and autoCloseOrphans with fake /proc', () {
+      final fakeProc = Directory(p.join(tempHome.path, 'fake_proc'))..createSync();
+      // Alive PID 2001 with starttime 777
+      Directory(p.join(fakeProc.path, '2001')).createSync();
+      File(p.join(fakeProc.path, '2001', 'stat')).writeAsStringSync(
+        '2001 (agent (v2)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 0 0\n',
+      );
+      // Zombie PID 2002 with starttime 888
+      Directory(p.join(fakeProc.path, '2002')).createSync();
+      File(p.join(fakeProc.path, '2002', 'stat')).writeAsStringSync(
+        '2002 (agent) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 888 0 0\n',
+      );
+
+      final store = makeStore(procRoot: fakeProc.path);
+      addTearDown(store.close);
+
+      final wAlive = store.start('Alive work', ownerPid: 2001, ownerStarttime: 777);
+      final wZombie = store.start('Zombie work', ownerPid: 2002, ownerStarttime: 888);
+      final wDead = store.start('Dead work', ownerPid: 2003, ownerStarttime: 999);
+
+      clockNow += 300;
+      expect(store.autoCloseOrphans(), 2);
+      expect(store.get(wAlive['id'])!['status'], 'active');
+      expect(store.get(wZombie['id'])!['outcome'], 'auto_closed');
+      expect(store.get(wZombie['id'])!['active_seconds'], 0); // orphans do not fold elapsed
+      expect(store.get(wDead['id'])!['outcome'], 'auto_closed');
+
+      expect(store.autoCloseOwned(2001, 777), 1);
+      final closedAlive = store.get(wAlive['id'])!;
+      expect(closedAlive['outcome'], 'auto_closed');
+      expect(closedAlive['active_seconds'], 300); // owned folds elapsed to now
+
+      // Real /proc/self/stat sanity check
+      expect(ownStarttime(), isNotNull);
+    });
+
+    test('prune respects retention, skips on unusable config, and clearAll wipes DB bytes', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      clockNow -= 100 * 86400;
+      store.log('Old Secret Marker 987654', 'Sensitive old note.', durationMinutes: 5);
+      clockNow += 100 * 86400;
+      store.log('Recent Secret Marker 123456', 'Recent note.', durationMinutes: 5);
+      store.start('Still running task');
+
+      writeRetentionDays(30, environment: env);
+      expect(store.prune(), 1);
+      expect(store.getMeta('last_prune'), isNotNull);
+
+      expect(store.clearAll(), 1);
+      expect(store.active().length, 1);
+      final dbBytes = File(store.dbPath).readAsBytesSync();
+      final dbText = latin1.decode(dbBytes);
+      expect(dbText, isNot(contains('Recent Secret Marker 123456')));
+    });
+
+    test('muted topics block start/log, delete on update/finish/auto-close, and deleteTopic', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      writeMutedTopic('Straße', mute: true, environment: env);
+      expect(() => store.start('Test', topic: 'STRASSE'), throwsA(isA<TopicMuted>()));
+      expect(() => store.log('Test', 'Sum', topic: 'straße'), throwsA(isA<TopicMuted>()));
+
+      // Start unmuted, then mute before finish -> work is deleted!
+      final w = store.start('Started early', topic: 'Q&A');
+      writeMutedTopic('Q&A', mute: true, environment: env);
+      expect(
+        () => store.finish(workId: w['id'], summary: 'Done'),
+        throwsA(isA<TopicMuted>()),
+      );
+      expect(store.get(w['id']), isNull);
+
+      // Exactness: muting Q&A does not mute QA; markup-only topic '<>' works end-to-end.
+      final qa = store.log('QA item', 'Summary', topic: 'QA');
+      final markup = store.log('Markup item', 'Summary', topic: '<>');
+      expect(qa['topic'], 'QA');
+      expect(markup['topic'], '<>');
+
+      final counts = store.topicCounts();
+      expect(counts.any((c) => c['key'] == '<>' && c['works'] == 1), isTrue);
+      expect(() => store.deleteTopic('<>'), throwsA(isA<StoreError>()));
+      expect(store.deleteTopic('<>', confirm: true), 1);
+      expect(store.get(markup['id']), isNull);
+      expect(store.get(qa['id']), isNotNull);
+    });
+  });
+
+  group('Cross-compatibility with omarchy-ai-monitor Python plugin', () {
+    test('Python store.py and Dart Store share DB, schema v3, and topic_key identically', () {
+      const pyScripts = '/mnt/Data/Projects/omarchy-ai-monitor/scripts';
+      if (!File('$pyScripts/store.py').existsSync()) {
+        return; // Skip gracefully if plugin checkout is absent.
+      }
+
+      // 1. Python creates DB, writes works, and computes topic_keys.
+      final pyCreate = Process.runSync(
+        'python3',
+        [
+          '-c',
+          '''
+import json, sys
+sys.path.insert(0, "$pyScripts")
+import store
+s = store.open_store("$dataDir")
+w = s.log("Python work", "Written by the Omarchy plugin.", topic="Straße & Q&A", agent="claude-code", duration_minutes=12)
+keys = {t: store.topic_key(t) for t in ["Straße", "STRASSE", "Q&A", "QA", "<>", "  Tax  2026 ", "password=secret", ""]}
+s.close()
+print(json.dumps({"id": w["id"], "keys": keys}))
+''',
+        ],
+        environment: env,
+      );
+      expect(pyCreate.exitCode, 0, reason: pyCreate.stderr.toString());
+      final pyOut = jsonDecode(pyCreate.stdout.toString()) as Map<String, dynamic>;
+      final pyKeys = (pyOut['keys'] as Map).cast<String, String>();
+
+      // Verify exact byte-for-byte topicKey parity with Python.
+      for (final entry in pyKeys.entries) {
+        expect(topicKey(entry.key), entry.value, reason: 'topicKey mismatch for ${entry.key}');
+      }
+
+      // 2. Dart opens the Python-created DB, reads it, and writes a Dart work.
+      final dartStore = makeStore();
+      final readFromPy = dartStore.get(pyOut['id'] as String)!;
+      expect(readFromPy['title'], 'Python work');
+      expect(readFromPy['agent'], 'Claude Code');
+      expect(readFromPy['topic'], 'Straße & Q&A');
+
+      final dartWork = dartStore.log(
+        'Dart work',
+        'Written by Maprisma AI Monitor.',
+        topic: 'Straße & Q&A',
+        agent: 'antigravity-client',
+        durationMinutes: 8,
+      );
+      dartStore.close();
+
+      // 3. Python re-opens and verifies both works and topic counts.
+      final pyVerify = Process.runSync(
+        'python3',
+        [
+          '-c',
+          '''
+import json, sys
+sys.path.insert(0, "$pyScripts")
+import store
+s = store.open_store("$dataDir")
+w = s.get("${dartWork['id']}")
+counts = s.topic_counts()
+s.close()
+print(json.dumps({"work": w, "counts": counts}))
+''',
+        ],
+        environment: env,
+      );
+      expect(pyVerify.exitCode, 0, reason: pyVerify.stderr.toString());
+      final pyBack = jsonDecode(pyVerify.stdout.toString()) as Map<String, dynamic>;
+      expect((pyBack['work'] as Map)['title'], 'Dart work');
+      expect((pyBack['work'] as Map)['agent'], 'Antigravity');
+      final counts = (pyBack['counts'] as List).cast<Map<String, dynamic>>();
+      expect(counts.length, 1);
+      expect(counts.first['works'], 2);
+    });
+  });
+}

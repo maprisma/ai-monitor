@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Generate flutter_app/lib/translations_generated.dart from the 8-language
+AI Monitor string catalog in ~/Projects/omarchy-plugin-i18n/strings/aim/*.py
+plus app-specific desktop overrides (including Known Low #2 opt-in wording).
+
+Usage:
+    tools/gen-translations
+"""
+from __future__ import annotations
+
+import json
+import runpy
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = Path.home() / "Projects" / "omarchy-plugin-i18n" / "strings" / "aim"
+OUT_FILE = ROOT / "flutter_app" / "lib" / "translations_generated.dart"
+LANGS = ("en", "de", "fr", "es", "it", "pt", "nl", "pl")
+
+# App-specific strings and Known Low #2 updated opt-in hint across all 8 languages.
+# No banned locality promises ("stays on this PC", "local only", "offline", "private").
+APP_OVERRIDES: dict[str, dict[str, str]] = {
+    "en": {
+        "appTitle": "AI Monitor",
+        "settings": "Settings",
+        "back": "Back",
+        "refresh": "Refresh",
+        "language": "Language",
+        "languageSystem": "System",
+        "languageHint": "Choose the interface language, or follow the desktop.",
+        "historySection": "History & data",
+        "generalSection": "General",
+        "mapConnectedCount": "{0} connected",
+        "mapNoSelection": "Click an agent on the map to see details, payment type, or setup steps.",
+        "agentConnectedPlugin": "Connected (via Omarchy plugin)",
+        "planLabel": "Plan name (optional)",
+        "planHint": "e.g. Claude Max, ChatGPT Plus",
+        "saveBilling": "Save",
+        "kpiTasks": "Tasks",
+        "kpiTime": "Active time",
+        "kpiTokens": "Tokens",
+        "kpiCost": "Reported cost",
+        "dailyActivity": "Daily activity",
+        "days90": "90 days",
+        "readHistoryHint": (
+            "When on, every connected assistant can read the titles, summaries, "
+            "descriptions, highlights, costs, and payment types of all tasks, also "
+            "those of other assistants, and may send them to its provider (for example "
+            "an online AI service). Off: assistants can only write their own notes. "
+            "Switched on, it counts at once for new tool lists and read requests "
+            "(assistants that cache their tool list see the new tools after a restart); "
+            "switched off, reading is refused at once."
+        ),
+    },
+    "de": {
+        "appTitle": "AI Monitor",
+        "settings": "Einstellungen",
+        "back": "Zurück",
+        "refresh": "Aktualisieren",
+        "language": "Sprache",
+        "languageSystem": "System",
+        "languageHint": "Wähle die Sprache der Oberfläche oder folge dem Desktop.",
+        "historySection": "Verlauf & Daten",
+        "generalSection": "Allgemein",
+        "mapConnectedCount": "{0} verbunden",
+        "mapNoSelection": "Klicke auf einen Agenten auf der Karte für Details, Bezahlart oder Einrichtung.",
+        "agentConnectedPlugin": "Verbunden (über das Omarchy-Plugin)",
+        "planLabel": "Tarifname (optional)",
+        "planHint": "z. B. Claude Max, ChatGPT Plus",
+        "saveBilling": "Speichern",
+        "kpiTasks": "Aufgaben",
+        "kpiTime": "Aktive Zeit",
+        "kpiTokens": "Token",
+        "kpiCost": "Gemeldete Kosten",
+        "dailyActivity": "Tägliche Aktivität",
+        "days90": "90 Tage",
+        "readHistoryHint": (
+            "Wenn eingeschaltet, kann jeder verbundene Assistent Titel, Zusammenfassungen, "
+            "Beschreibungen, Highlights, Kosten und Bezahlarten aller Aufgaben lesen – auch "
+            "die anderer Assistenten – und sie an seinen Anbieter senden. Aus: Assistenten "
+            "dürfen nur eigene Einträge schreiben. Eingeschaltet gilt es sofort für neue "
+            "Tool-Listen und Leseanfragen (Assistenten mit zwischengespeicherter Liste "
+            "sehen neue Tools nach einem Neustart); ausgeschaltet wird Lesen sofort abgelehnt."
+        ),
+    },
+    "fr": {
+        "appTitle": "AI Monitor",
+        "settings": "Paramètres",
+        "back": "Retour",
+        "refresh": "Actualiser",
+        "language": "Langue",
+        "languageSystem": "Système",
+        "languageHint": "Choisissez la langue de l’interface ou suivez le bureau.",
+        "historySection": "Historique et données",
+        "generalSection": "Général",
+        "mapConnectedCount": "{0} connecté(s)",
+        "mapNoSelection": "Cliquez sur un agent sur la carte pour voir les détails, le paiement ou l’installation.",
+        "agentConnectedPlugin": "Connecté (via le plugin Omarchy)",
+        "planLabel": "Nom de l’offre (facultatif)",
+        "planHint": "ex. Claude Max, ChatGPT Plus",
+        "saveBilling": "Enregistrer",
+        "kpiTasks": "Tâches",
+        "kpiTime": "Temps actif",
+        "kpiTokens": "Jetons",
+        "kpiCost": "Coût déclaré",
+        "dailyActivity": "Activité quotidienne",
+        "days90": "90 jours",
+        "readHistoryHint": (
+            "Activé, chaque assistant connecté peut lire les titres, résumés, descriptions, "
+            "points forts, coûts et types de paiement de toutes les tâches, y compris celles "
+            "des autres assistants, et les envoyer à son fournisseur. Désactivé : écriture "
+            "seule. Activé, cela prend effet immédiatement pour les nouvelles listes d’outils "
+            "et requêtes de lecture (les assistants qui mettent en cache leur liste voient les "
+            "nouveaux outils au redémarrage) ; désactivé, la lecture est refusée immédiatement."
+        ),
+    },
+    "es": {
+        "appTitle": "AI Monitor",
+        "settings": "Ajustes",
+        "back": "Atrás",
+        "refresh": "Actualizar",
+        "language": "Idioma",
+        "languageSystem": "Sistema",
+        "languageHint": "Elige el idioma de la interfaz o sigue el del escritorio.",
+        "historySection": "Historial y datos",
+        "generalSection": "General",
+        "mapConnectedCount": "{0} conectado(s)",
+        "mapNoSelection": "Haz clic en un agente del mapa para ver detalles, tipo de pago o pasos.",
+        "agentConnectedPlugin": "Conectado (mediante el plugin Omarchy)",
+        "planLabel": "Nombre del plan (opcional)",
+        "planHint": "p. ej. Claude Max, ChatGPT Plus",
+        "saveBilling": "Guardar",
+        "kpiTasks": "Tareas",
+        "kpiTime": "Tiempo activo",
+        "kpiTokens": "Tokens",
+        "kpiCost": "Coste indicado",
+        "dailyActivity": "Actividad diaria",
+        "days90": "90 días",
+        "readHistoryHint": (
+            "Activado, cada asistente conectado puede leer títulos, resúmenes, descripciones, "
+            "puntos clave, costes y tipos de pago de todas las tareas, incluso las de otros "
+            "asistentes, y enviarlos a su proveedor. Desactivado: solo escritura. Al activarlo, "
+            "aplica de inmediato a las nuevas listas de herramientas y solicitudes de lectura "
+            "(los asistentes con lista en caché verán las herramientas al reiniciar); al "
+            "desactivarlo, la lectura se rechaza al instante."
+        ),
+    },
+    "it": {
+        "appTitle": "AI Monitor",
+        "settings": "Impostazioni",
+        "back": "Indietro",
+        "refresh": "Aggiorna",
+        "language": "Lingua",
+        "languageSystem": "Sistema",
+        "languageHint": "Scegli la lingua dell’interfaccia o segui il desktop.",
+        "historySection": "Cronologia e dati",
+        "generalSection": "Generale",
+        "mapConnectedCount": "{0} connesso/i",
+        "mapNoSelection": "Fai clic su un agente sulla mappa per dettagli, pagamento o guida.",
+        "agentConnectedPlugin": "Connesso (tramite il plugin Omarchy)",
+        "planLabel": "Nome del piano (facoltativo)",
+        "planHint": "es. Claude Max, ChatGPT Plus",
+        "saveBilling": "Salva",
+        "kpiTasks": "Attività",
+        "kpiTime": "Tempo attivo",
+        "kpiTokens": "Token",
+        "kpiCost": "Costo indicato",
+        "dailyActivity": "Attività giornaliera",
+        "days90": "90 giorni",
+        "readHistoryHint": (
+            "Se attivo, ogni assistente connesso può leggere titoli, riepiloghi, descrizioni, "
+            "punti chiave, costi e tipi di pagamento di tutte le attività, anche di altri "
+            "assistenti, e inviarli al proprio fornitore. Disattivo: solo scrittura. Attivandolo, "
+            "vale subito per i nuovi elenchi di strumenti e le richieste di lettura (chi memorizza "
+            "l’elenco nella cache vede i nuovi strumenti al riavvio); disattivandolo, la lettura "
+            "è rifiutata subito."
+        ),
+    },
+    "pt": {
+        "appTitle": "AI Monitor",
+        "settings": "Definições",
+        "back": "Voltar",
+        "refresh": "Atualizar",
+        "language": "Idioma",
+        "languageSystem": "Sistema",
+        "languageHint": "Escolha o idioma da interface ou siga o ambiente de trabalho.",
+        "historySection": "Histórico e dados",
+        "generalSection": "Geral",
+        "mapConnectedCount": "{0} ligado(s)",
+        "mapNoSelection": "Clique num agente no mapa para ver detalhes, pagamento ou guia.",
+        "agentConnectedPlugin": "Ligado (através do plugin Omarchy)",
+        "planLabel": "Nome do plano (opcional)",
+        "planHint": "ex. Claude Max, ChatGPT Plus",
+        "saveBilling": "Guardar",
+        "kpiTasks": "Tarefas",
+        "kpiTime": "Tempo ativo",
+        "kpiTokens": "Tokens",
+        "kpiCost": "Custo reportado",
+        "dailyActivity": "Atividade diária",
+        "days90": "90 dias",
+        "readHistoryHint": (
+            "Ativado, cada assistente ligado pode ler títulos, resumos, descrições, destaques, "
+            "custos e tipos de pagamento de todas as tarefas, incluindo as de outros assistentes, "
+            "e enviá-los ao seu fornecedor. Desativado: apenas escrita. Ao ativar, entra em vigor "
+            "de imediato para novas listas de ferramentas e pedidos de leitura (assistentes com "
+            "lista em cache veem as novas ferramentas ao reiniciar); ao desativar, a leitura é "
+            "recusada de imediato."
+        ),
+    },
+    "nl": {
+        "appTitle": "AI Monitor",
+        "settings": "Instellingen",
+        "back": "Terug",
+        "refresh": "Vernieuwen",
+        "language": "Taal",
+        "languageSystem": "Systeem",
+        "languageHint": "Kies de taal van de interface of volg het bureaublad.",
+        "historySection": "Geschiedenis en gegevens",
+        "generalSection": "Algemeen",
+        "mapConnectedCount": "{0} verbonden",
+        "mapNoSelection": "Klik op een agent op de kaart voor details, betaling of handleiding.",
+        "agentConnectedPlugin": "Verbonden (via de Omarchy-plug-in)",
+        "planLabel": "Abonnementsnaam (optioneel)",
+        "planHint": "bijv. Claude Max, ChatGPT Plus",
+        "saveBilling": "Opslaan",
+        "kpiTasks": "Taken",
+        "kpiTime": "Actieve tijd",
+        "kpiTokens": "Tokens",
+        "kpiCost": "Gemelde kosten",
+        "dailyActivity": "Dagelijkse activiteit",
+        "days90": "90 dagen",
+        "readHistoryHint": (
+            "Ingeschakeld kan elke verbonden assistent titels, samenvattingen, beschrijvingen, "
+            "hoogtepunten, kosten en betaalwijzen van alle taken lezen, ook van andere "
+            "assistenten, en deze naar zijn aanbieder sturen. Uit: alleen schrijven. Ingeschakeld "
+            "geldt het direct voor nieuwe toollijsten en leesverzoeken (assistenten die hun "
+            "toollijst cachen zien nieuwe tools na een herstart); uitgeschakeld wordt lezen "
+            "meteen geweigerd."
+        ),
+    },
+    "pl": {
+        "appTitle": "AI Monitor",
+        "settings": "Ustawienia",
+        "back": "Wstecz",
+        "refresh": "Odśwież",
+        "language": "Język",
+        "languageSystem": "Systemowy",
+        "languageHint": "Wybierz język interfejsu lub użyj języka pulpitu.",
+        "historySection": "Historia i dane",
+        "generalSection": "Ogólne",
+        "mapConnectedCount": "Połączone: {0}",
+        "mapNoSelection": "Kliknij agenta na mapie, aby zobaczyć szczegóły, płatność lub instrukcję.",
+        "agentConnectedPlugin": "Połączono (przez wtyczkę Omarchy)",
+        "planLabel": "Nazwa planu (opcjonalnie)",
+        "planHint": "np. Claude Max, ChatGPT Plus",
+        "saveBilling": "Zapisz",
+        "kpiTasks": "Zadania",
+        "kpiTime": "Aktywny czas",
+        "kpiTokens": "Tokeny",
+        "kpiCost": "Zgłoszony koszt",
+        "dailyActivity": "Aktywność dzienna",
+        "days90": "90 dni",
+        "readHistoryHint": (
+            "Po włączeniu każdy połączony asystent może czytać tytuły, podsumowania, opisy, "
+            "najważniejsze punkty, koszty i typy płatności wszystkich zadań, także innych "
+            "asystentów, i wysyłać je do swojego dostawcy. Wyłączone: tylko zapis. Po włączeniu "
+            "działa od razu dla nowych list narzędzi i żądań odczytu (asystenci buforujący listę "
+            "narzędzi zobaczą nowe narzędzia po restarcie); po wyłączeniu odczyt jest od razu odrzucany."
+        ),
+    },
+}
+
+
+def dart_str(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("$", r"\$")
+
+
+def main() -> None:
+    singles: dict[str, dict[str, str]] = {}
+    plurals: dict[str, dict[str, list[str]]] = {}
+
+    for lang in LANGS:
+        src = SRC_DIR / f"{lang}.py"
+        if not src.is_file():
+            raise SystemExit(f"Missing translation source: {src}")
+        raw = runpy.run_path(str(src))["T"]
+        s_map: dict[str, str] = {}
+        p_map: dict[str, list[str]] = {}
+        for k, v in raw.items():
+            if isinstance(v, list):
+                p_map[k] = [str(x) for x in v]
+            else:
+                s_map[k] = str(v)
+        s_map.update(APP_OVERRIDES[lang])
+        singles[lang] = s_map
+        plurals[lang] = p_map
+
+    # Verify identical keys across all 8 languages.
+    en_s = set(singles["en"].keys())
+    en_p = set(plurals["en"].keys())
+    for lang in LANGS:
+        missing_s = en_s - set(singles[lang].keys())
+        missing_p = en_p - set(plurals[lang].keys())
+        if missing_s or missing_p:
+            raise SystemExit(f"Language {lang} missing keys: {missing_s} / {missing_p}")
+
+    lines: list[str] = [
+        "// GENERATED CODE — DO NOT EDIT BY HAND.",
+        "// Built by tools/gen-translations from ~/Projects/omarchy-plugin-i18n/strings/aim/*.py.",
+        "library;",
+        "",
+        "const Map<String, Map<String, String>> aiMonitorTranslations = {",
+    ]
+    for lang in LANGS:
+        lines.append(f"  '{lang}': {{")
+        for key in sorted(singles[lang]):
+            lines.append(f"    '{key}': {dart_str(singles[lang][key])},")
+        lines.append("  },")
+    lines.append("};")
+    lines.append("")
+    lines.append("const Map<String, Map<String, List<String>>> aiMonitorPlurals = {")
+    for lang in LANGS:
+        lines.append(f"  '{lang}': {{")
+        for key in sorted(plurals[lang]):
+            forms = ", ".join(dart_str(f) for f in plurals[lang][key])
+            lines.append(f"    '{key}': [{forms}],")
+        lines.append("  },")
+    lines.append("};")
+    lines.append("")
+
+    OUT_FILE.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Wrote {OUT_FILE} ({len(LANGS)} languages, {len(en_s)} keys, {len(en_p)} plural keys)")
+
+
+if __name__ == "__main__":
+    main()

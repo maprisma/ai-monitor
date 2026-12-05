@@ -1,0 +1,205 @@
+import 'dart:io';
+
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  late Directory tempHome;
+  late Map<String, String> env;
+  late String dataDir;
+  late int clockNow;
+
+  Store makeStore() => openStore(
+    dataDir: dataDir,
+    environment: env,
+    clock: () => clockNow,
+  );
+
+  setUp(() {
+    tempHome = createPrivateTempDirectory(prefix: 'aim-rep-test-');
+    env = {
+      'HOME': tempHome.path,
+      'XDG_CONFIG_HOME': p.join(tempHome.path, '.config'),
+      'XDG_DATA_HOME': p.join(tempHome.path, '.local', 'share'),
+    };
+    dataDir = defaultDataDir(environment: env);
+    clockNow = 1796500000; // 2026-12-05T19:46:40Z
+  });
+
+  tearDown(() {
+    if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+  });
+
+  test('empty today, history, stats, and markdown export', () {
+    final store = makeStore();
+    addTearDown(store.close);
+
+    final t = todayReport(store);
+    expect(t['live'], isEmpty);
+    expect(t['done'], isEmpty);
+    expect(historyReport(store), isEmpty);
+
+    final st = statsReport(store, period: '7d');
+    expect((st['totals'] as Map)['works'], 0);
+    expect((st['daily'] as List).length, 7);
+
+    final outPath = exportReport(store, environment: env);
+    expect(File(outPath).existsSync(), isTrue);
+    expect(File(outPath).readAsStringSync(), contains('No work entries recorded'));
+  });
+
+  test('today separates live, today done, and yesterday', () {
+    final store = makeStore();
+    addTearDown(store.close);
+
+    // Yesterday
+    clockNow -= 86400;
+    store.log('Yesterday task', 'Done yesterday.', durationMinutes: 10);
+    clockNow += 86400;
+
+    // Today done & live
+    store.log('Today finished', 'Done today.', durationMinutes: 15);
+    store.start('Today live');
+
+    final t = todayReport(store);
+    expect((t['live'] as List).length, 1);
+    expect(((t['live'] as List).first as Map)['title'], 'Today live');
+    expect((t['done'] as List).length, 1);
+    expect(((t['done'] as List).first as Map)['title'], 'Today finished');
+  });
+
+  test('history groups by local day, filters, and validates days', () {
+    final store = makeStore();
+    addTearDown(store.close);
+
+    clockNow -= 2 * 86400;
+    store.log('Older', 'Sum', topic: 'Garden', agent: 'Claude Code', durationMinutes: 5);
+    clockNow += 2 * 86400;
+    store.log('Newer', 'Sum', topic: 'Taxes', agent: 'Antigravity', durationMinutes: 5);
+
+    final all = historyReport(store, days: 30);
+    expect(all.length, 2);
+    expect((all.first['works'] as List).first['title'], 'Newer');
+
+    final filtered = historyReport(store, days: 30, topic: 'Garden');
+    expect(filtered.length, 1);
+    expect((filtered.first['works'] as List).first['title'], 'Older');
+
+    expect(() => historyReport(store, days: true), throwsA(isA<ReportError>()));
+    expect(() => historyReport(store, days: 'abc'), throwsA(isA<ReportError>()));
+  });
+
+  test('stats shares, null tokens, all period, by_billing plan, and >100 works rollup', () {
+    writeBilling('claude', type: 'subscription', plan: 'Claude Max', environment: env);
+    final store = makeStore();
+    addTearDown(store.close);
+
+    // 105 works to trigger the >100 items_truncated rollup branch in _buildDaily.
+    for (var i = 0; i < 105; i++) {
+      store.log(
+        'Batch $i',
+        'Summary $i',
+        topic: i.isEven ? 'Writing' : 'Research',
+        agent: i < 70 ? 'Claude Code' : 'Antigravity',
+        durationMinutes: 2,
+      );
+    }
+
+    final st = statsReport(store, period: '7d');
+    final totals = st['totals'] as Map<String, Object?>;
+    expect(totals['works'], 105);
+    expect(totals['active_seconds'], 105 * 120);
+    expect(totals['input_tokens'], isNull);
+    expect(totals['cost_usd'], isNull);
+
+    final daily = (st['daily'] as List).cast<Map<String, Object?>>();
+    expect(daily.last['active_seconds'], 105 * 120);
+    final dayAgents = (daily.last['by_agent'] as Map).cast<String, int>();
+    expect(dayAgents['Claude Code'], 70 * 120);
+    expect(dayAgents['Antigravity'], 35 * 120);
+
+    final byBilling = (st['by_billing'] as List).cast<Map<String, Object?>>();
+    expect(
+      byBilling.any((b) => b['key'] == 'subscription' && b['plan'] == 'Claude Max'),
+      isTrue,
+    );
+
+    final stAll = statsReport(store, period: 'all');
+    expect((stAll['daily'] as List).length, 30);
+    expect((stAll['totals'] as Map)['works'], 105);
+
+    expect(() => statsReport(store, period: '99d'), throwsA(isA<ReportError>()));
+  });
+
+  test('export enforces 0700/0600, markdown escaping, and refuses unsafe paths/formats', () {
+    final store = makeStore();
+    addTearDown(store.close);
+
+    store.log(
+      'Check *bold* & <tag>',
+      'Summary with [link](x) and #heading',
+      topic: 'Q&A',
+      highlights: ['Bullet | pipe'],
+      agent: 'Claude Code',
+      durationMinutes: 5,
+    );
+
+    final outPath = exportReport(store, environment: env);
+    expect(p.dirname(outPath), defaultExportDir(environment: env));
+    expect(fileIdentity(p.dirname(outPath), noFollow: true)!.mode & 0xfff, 0x1c0);
+    expect(fileIdentity(outPath, noFollow: true)!.mode & 0xfff, 0x180);
+
+    final md = File(outPath).readAsStringSync();
+    expect(md, contains(r'\*bold\*'));
+    expect(md, contains(r'Q\&A'));
+    expect(md, contains(r'Bullet \| pipe'));
+
+    // JSON export is removed
+    expect(
+      () => exportReport(store, fmt: 'json', environment: env),
+      throwsA(isA<ReportError>()),
+    );
+
+    // Symlinked folder refused
+    final realDir = Directory(p.join(tempHome.path, 'real_exp'))..createSync();
+    final symDir = p.join(tempHome.path, 'sym_exp');
+    Link(symDir).createSync(realDir.path);
+    expect(
+      () => exportReport(store, targetDir: symDir, environment: env),
+      throwsA(isA<ReportError>()),
+    );
+
+    // Group-writable folder refused
+    final badDir = Directory(p.join(tempHome.path, 'bad_exp'))..createSync();
+    chmodPath(badDir.path, 0x1f8);
+    expect(
+      () => exportReport(store, targetDir: badDir.path, environment: env),
+      throwsA(isA<ReportError>()),
+    );
+
+    // Foreign-owned folder refused
+    chmodPath(badDir.path, 0x1c0);
+    expect(
+      () => exportReport(
+        store,
+        targetDir: badDir.path,
+        environment: env,
+        expectedUid: fileOwnerUid + 1,
+      ),
+      throwsA(isA<ReportError>()),
+    );
+
+    // Symlinked destination file refused
+    final destFile = File(outPath);
+    final decoy = File(p.join(tempHome.path, 'decoy.md'))..writeAsStringSync('keep');
+    destFile.deleteSync();
+    Link(outPath).createSync(decoy.path);
+    expect(
+      () => exportReport(store, environment: env),
+      throwsA(isA<ReportError>()),
+    );
+    expect(decoy.readAsStringSync(), 'keep');
+  });
+}

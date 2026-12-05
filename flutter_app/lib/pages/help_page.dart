@@ -1,0 +1,130 @@
+import 'package:flutter/material.dart';
+import 'package:maprisma_ui/settings.dart';
+
+import '../app_state.dart';
+
+/// Built-in 8-language Help page for non-technical users: 3-step start,
+/// what is recorded, privacy/topics/read-back, numbers/billing, pages,
+/// manual agents, disconnecting & Undo, and troubleshooting.
+class MonitorHelpPage extends StatelessWidget {
+  const MonitorHelpPage({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    return SettingsPage(
+      title: i18n.tr('help'),
+      actions: [
+        TextButton.icon(
+          onPressed: state.goBack,
+          icon: const Icon(Icons.arrow_back, size: 16),
+          label: Text('${i18n.tr('back')} · ⌫'),
+        ),
+      ],
+      children: [
+        _HelpCard(
+          title: i18n.tr('helpWhatTitle'),
+          paragraphs: [i18n.tr('helpWhat1'), i18n.tr('helpWhat2')],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpStartTitle'),
+          paragraphs: [
+            '1. ${i18n.tr('helpStart1')}',
+            '2. ${i18n.tr('helpStart2')}',
+            '3. ${i18n.tr('helpStart3')}',
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpRecordTitle'),
+          paragraphs: [
+            i18n.tr('helpRecordYes'),
+            i18n.tr('helpRecordNo'),
+            i18n.tr('helpRecordSecrets'),
+            i18n.tr('helpRecordWhere', [state.resolvedDataDir]),
+            i18n.tr('helpRecordKeep'),
+            i18n.tr('helpTopics'),
+            i18n.tr('helpReadBack'),
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpNumbersTitle'),
+          paragraphs: [
+            i18n.tr('helpNumbers1'),
+            i18n.tr('helpNumbers2'),
+            i18n.tr('helpNumbers3'),
+            i18n.tr('helpNumbers4'),
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpReadTitle'),
+          paragraphs: [
+            i18n.tr('helpReadMap'),
+            i18n.tr('helpReadToday'),
+            i18n.tr('helpReadHistory'),
+            i18n.tr('helpReadStats'),
+            i18n.tr('helpKeys'),
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpManualTitle'),
+          paragraphs: [i18n.tr('helpManual1'), i18n.tr('helpManual2')],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpOffTitle'),
+          paragraphs: [
+            i18n.tr('helpOff1'),
+            i18n.tr('helpOff2'),
+            i18n.tr('helpOff3'),
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpTroubleTitle'),
+          paragraphs: [
+            i18n.tr('helpTrouble1'),
+            i18n.tr('helpTrouble2'),
+            i18n.tr('helpTrouble3'),
+            i18n.tr('helpTrouble4'),
+            i18n.tr('helpTrouble5'),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _HelpCard extends StatelessWidget {
+  const _HelpCard({required this.title, required this.paragraphs});
+
+  final String title;
+  final List<String> paragraphs;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SettingsSection(
+      title: title,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < paragraphs.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                Text(
+                  paragraphs[i],
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurface,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

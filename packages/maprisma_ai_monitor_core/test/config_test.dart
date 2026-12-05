@@ -1,0 +1,156 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  late Directory tempHome;
+  late Map<String, String> env;
+  late String cfgPath;
+
+  setUp(() {
+    tempHome = createPrivateTempDirectory(prefix: 'aim-cfg-test-');
+    env = {
+      'HOME': tempHome.path,
+      'XDG_CONFIG_HOME': p.join(tempHome.path, '.config'),
+      'XDG_DATA_HOME': p.join(tempHome.path, '.local', 'share'),
+    };
+    cfgPath = defaultConfigPath(environment: env);
+  });
+
+  tearDown(() {
+    if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+  });
+
+  test('missing config folder and file yield safe defaults', () {
+    expect(readConfig(environment: env), isEmpty);
+    final settings = readSettings(environment: env);
+    expect(settings.retentionDays, defaultRetentionDays);
+    expect(settings.agentsReadHistory, isFalse);
+    expect(settings.problem, isNull);
+    expect(retentionDaysForPrune(environment: env), defaultRetentionDays);
+    expect(agentsReadHistory(environment: env), isFalse);
+    expect(mutedTopicsFromConfig(environment: env), isEmpty);
+  });
+
+  test('writeConfig writes atomically with 0600 and preserves unknown keys', () {
+    writeConfig((d) => d['custom_plugin_key'] = 'keep-me', environment: env);
+    writeRetentionDays(90, environment: env);
+    writeAgentsReadHistory(true, environment: env);
+    writeBilling('claude', type: 'subscription', plan: 'Claude Max', environment: env);
+    writeMutedTopic('Private Stuff', mute: true, environment: env);
+
+    final info = fileIdentity(cfgPath, noFollow: true)!;
+    expect(info.mode & 0xfff, 0x180);
+
+    final cfg = readConfig(environment: env)!;
+    expect(cfg['custom_plugin_key'], 'keep-me');
+    expect(cfg['retention_days'], 90);
+    expect(cfg['agents_read_history'], isTrue);
+    expect(mutedTopicsFromConfig(environment: env), ['private stuff']);
+    expect(
+      billingForAgent('Claude Code', environment: env),
+      (type: 'subscription', plan: 'Claude Max'),
+    );
+  });
+
+  test('agentsReadHistory is true only for literal JSON true', () {
+    for (final val in [false, null, 1, 'true', <Object?>[], <String, Object?>{}]) {
+      writeConfig((d) => d['agents_read_history'] = val, environment: env);
+      expect(agentsReadHistory(environment: env), isFalse, reason: 'val=$val');
+    }
+    writeAgentsReadHistory(true, environment: env);
+    expect(agentsReadHistory(environment: env), isTrue);
+  });
+
+  test('unsafe, damaged, symlinked, or foreign config returns null and is never overwritten', () {
+    final cfgDir = Directory(p.dirname(cfgPath))..createSync(recursive: true);
+    chmodPath(cfgDir.path, 0x1c0);
+
+    // 1. Corrupt JSON
+    File(cfgPath).writeAsStringSync('{not valid json');
+    chmodPath(cfgPath, 0x180);
+    expect(readConfig(environment: env), isNull);
+    expect(retentionDaysForPrune(environment: env), isNull);
+    expect(agentsReadHistory(environment: env), isFalse);
+    expect(readSettings(environment: env).problem, isNotNull);
+    expect(
+      () => writeRetentionDays(30, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    expect(File(cfgPath).readAsStringSync(), '{not valid json');
+
+    // 2. Group-writable config file
+    File(cfgPath).writeAsStringSync('{"agents_read_history": true}\n');
+    chmodPath(cfgPath, 0x1b0); // 0660
+    expect(readConfig(environment: env), isNull);
+    expect(agentsReadHistory(environment: env), isFalse);
+    expect(
+      () => writeAgentsReadHistory(false, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+
+    // 3. Symlinked config file
+    final realFile = File(p.join(tempHome.path, 'target.json'))
+      ..writeAsStringSync('{"agents_read_history": true}\n');
+    File(cfgPath).deleteSync();
+    Link(cfgPath).createSync(realFile.path);
+    expect(readConfig(environment: env), isNull);
+    expect(
+      () => writeRetentionDays(30, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    Link(cfgPath).deleteSync();
+
+    // 4. Oversized config (> 64 KiB)
+    File(cfgPath).writeAsStringSync(jsonEncode({'big': 'x' * (configMaxBytes + 100)}));
+    chmodPath(cfgPath, 0x180);
+    expect(readConfig(environment: env), isNull);
+    expect(
+      () => writeRetentionDays(30, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+
+    // 5. Foreign owner (simulated via expectedUid)
+    File(cfgPath).writeAsStringSync('{"agents_read_history": true}\n');
+    chmodPath(cfgPath, 0x180);
+    expect(readConfig(environment: env, expectedUid: fileOwnerUid + 1), isNull);
+    expect(
+      () => writeRetentionDays(30, environment: env, expectedUid: fileOwnerUid + 1),
+      throwsA(isA<SettingsError>()),
+    );
+
+    // 6. Group-writable config folder
+    chmodPath(cfgDir.path, 0x1f8); // 0770
+    expect(readConfig(environment: env), isNull);
+    expect(
+      () => writeRetentionDays(30, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    chmodPath(cfgDir.path, 0x1c0);
+  });
+
+  test('muted_topics enforces MAX_MUTED_TOPICS cap and cleans entries', () {
+    writeConfig(
+      (d) => d['muted_topics'] = [
+        '  Taxes  ',
+        'taxes',
+        123,
+        '',
+        '   ',
+        for (var i = 0; i < 120; i++) 'Topic $i',
+      ],
+      environment: env,
+    );
+    final muted = mutedTopicsFromConfig(environment: env);
+    expect(muted.length, maxMutedTopics);
+    expect(muted.first, 'taxes');
+    expect(
+      () => writeMutedTopic('One Too Many', mute: true, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+  });
+}

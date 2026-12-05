@@ -1,0 +1,1736 @@
+/// Shared SQLite WAL work-log store (schema v3, additive migrations).
+///
+/// Direct behavioral port of `omarchy-ai-monitor/scripts/store.py` so the
+/// Omarchy plugin and Maprisma AI Monitor desktop app share the same database
+/// (`~/.local/share/ai-monitor/ai-monitor.sqlite3`) and config
+/// (`~/.config/ai-monitor/config.json`) concurrently without conflict.
+///
+/// Includes M1 fixes for Known Lows from the 0.1.1 review:
+/// - Strict `owner_starttime` matching in `_resolve` (Known Low #3).
+/// - Bounded 512-entry LRU cache on SQL `aim_topic_key` / `aim_topic_loose` (Known Low #5).
+library;
+
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import 'agents.dart';
+import 'config.dart';
+import 'paths.dart';
+import 'proc.dart';
+import 'sanitize.dart';
+import 'topics.dart';
+
+const int schemaVersion = 3;
+const int busyTimeoutMs = 5000;
+const int notesPerWork = 50;
+const int maxDurationMinutes = 1440;
+const int maxDays = 365;
+const int maxLimit = 100;
+const int reportItemsLimit = 100;
+const int reportGroupsLimit = 400;
+const int activeLimit = 100;
+const int orphanScanLimit = 1000;
+const int autoCloseLimit = 1000;
+const int pruneBatchSize = 500;
+const int pruneMaxBatches = 10;
+const int maxTokens = 10000000000000; // 10^13
+const double maxCostUsd = 1000000.0;
+
+const List<String> workStatuses = <String>['active', 'paused', 'done'];
+const List<String> finishOutcomes = <String>['done', 'partial', 'cancelled'];
+const List<String> allOutcomes = <String>[
+  'done',
+  'partial',
+  'cancelled',
+  'auto_closed',
+];
+const List<String> noteKinds = <String>[
+  'start',
+  'note',
+  'pause',
+  'resume',
+  'finish',
+  'auto_closed',
+];
+const List<String> groupByModes = <String>['day', 'topic', 'agent'];
+
+const List<String> _publicColumns = <String>[
+  'id',
+  'title',
+  'topic',
+  'description',
+  'summary',
+  'status',
+  'outcome',
+  'agent',
+  'model',
+  'client',
+  'language',
+  'started_at',
+  'updated_at',
+  'ended_at',
+  'active_seconds',
+  'paused_at',
+  'input_tokens',
+  'output_tokens',
+  'cost_usd',
+  'billing',
+  'billing_plan',
+];
+
+final RegExp _workIdRe = RegExp(r'^[A-Za-z0-9._:\-]{1,64}$');
+final Random _secureRandom = Random.secure();
+
+/// Signature for additive schema migrations.
+typedef SchemaMigration = void Function(Database db);
+
+/// Additive-only migrations bringing the SQLite schema to [schemaVersion].
+final Map<int, SchemaMigration> defaultMigrations =
+    Map<int, SchemaMigration>.unmodifiable({
+      1: _migrateTo1,
+      2: _migrateTo2,
+      3: _migrateTo3,
+    });
+
+void _migrateTo1(Database db) {
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS works (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      topic TEXT,
+      description TEXT,
+      summary TEXT,
+      highlights_json TEXT NOT NULL DEFAULT '[]',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL,
+      outcome TEXT,
+      agent TEXT,
+      model TEXT,
+      client TEXT,
+      language TEXT,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      ended_at TEXT,
+      active_seconds INTEGER NOT NULL DEFAULT 0,
+      paused_at TEXT,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cost_usd REAL,
+      owner_pid INTEGER,
+      owner_starttime INTEGER
+    )
+  ''');
+  db.execute('CREATE INDEX IF NOT EXISTS works_started_at ON works(started_at)');
+  db.execute('CREATE INDEX IF NOT EXISTS works_status ON works(status)');
+  db.execute('CREATE INDEX IF NOT EXISTS works_ended_at ON works(ended_at)');
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS notes (
+      id INTEGER PRIMARY KEY,
+      work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+      ts TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      text TEXT
+    )
+  ''');
+  db.execute('CREATE INDEX IF NOT EXISTS notes_work ON notes(work_id, id)');
+  db.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
+}
+
+void _migrateTo2(Database db) {
+  final cols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .toSet();
+  if (!cols.contains('billing')) {
+    db.execute('ALTER TABLE works ADD COLUMN billing TEXT');
+  }
+  if (!cols.contains('billing_plan')) {
+    db.execute('ALTER TABLE works ADD COLUMN billing_plan TEXT');
+  }
+}
+
+void _migrateTo3(Database db) {
+  for (final entry in clientLabels.entries) {
+    db.execute(
+      'UPDATE works SET agent = ? WHERE lower(agent) = ?',
+      [entry.value, entry.key],
+    );
+  }
+}
+
+void _normalizeAgents(Database db) {
+  final rows = db.select(
+    'SELECT DISTINCT agent FROM works WHERE agent IS NOT NULL LIMIT 500',
+  );
+  for (final row in rows) {
+    final raw = row['agent'];
+    if (raw is! String) continue;
+    final label = agentLabel(raw);
+    if (label != null && label != raw) {
+      db.execute('UPDATE works SET agent = ? WHERE agent = ?', [label, raw]);
+    }
+  }
+}
+
+int _userVersion(Database db) =>
+    (db.select('PRAGMA user_version').first.columnAt(0) as int?) ?? 0;
+
+void _runMigrations(
+  Database db,
+  Map<int, SchemaMigration> migrations,
+  int target,
+) {
+  if (_userVersion(db) >= target) {
+    return; // Newer schemas are additive; never downgrade.
+  }
+  db.execute('BEGIN IMMEDIATE');
+  try {
+    final version = _userVersion(db); // re-check under the write lock
+    for (var step = version + 1; step <= target; step++) {
+      final fn = migrations[step];
+      if (fn == null) {
+        throw StoreError('Missing migration step $step.');
+      }
+      fn(db);
+      db.execute('PRAGMA user_version = $step');
+    }
+    db.execute('COMMIT');
+  } on Object {
+    try {
+      db.execute('ROLLBACK');
+    } on Object {
+      // Ignore rollback error if transaction already rolled back.
+    }
+    rethrow;
+  }
+}
+
+String _pad2(int n) => n < 10 ? '0$n' : '$n';
+String _pad4(int n) => n.toString().padLeft(4, '0');
+
+String _isoUtc(int epochSeconds) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochSeconds * 1000, isUtc: true);
+  return '${_pad4(dt.year)}-${_pad2(dt.month)}-${_pad2(dt.day)}'
+      'T${_pad2(dt.hour)}:${_pad2(dt.minute)}:${_pad2(dt.second)}Z';
+}
+
+int? _parseIsoUtc(Object? raw) {
+  if (raw is! String || raw.length < 10 || raw.length > 40) return null;
+  var text = raw.trim();
+  if (text.endsWith('z')) {
+    text = '${text.substring(0, text.length - 1)}Z';
+  }
+  // If no explicit timezone suffix, treat stored ISO strings as UTC.
+  final hasTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(text);
+  final normalized = hasTz ? text : '${text}Z';
+  final parsed = DateTime.tryParse(normalized);
+  if (parsed == null) return null;
+  return parsed.toUtc().millisecondsSinceEpoch ~/ 1000;
+}
+
+int _parseUserTime(Object? raw) {
+  if (raw is! String) {
+    throw StoreError(
+      'started_at must be an ISO-8601 time such as 2026-12-05T14:30:00Z.',
+    );
+  }
+  final trimmed = raw.trim();
+  if (trimmed.length < 10 || trimmed.length > 40) {
+    throw StoreError(
+      'started_at must be an ISO-8601 time such as 2026-12-05T14:30:00Z.',
+    );
+  }
+  var normalized = trimmed;
+  if (normalized.endsWith('z')) {
+    normalized = '${normalized.substring(0, normalized.length - 1)}Z';
+  }
+  // Dart's DateTime.tryParse treats naive timestamps as local time and
+  // offset/Z timestamps as UTC — matching Python's astimezone() behavior.
+  final parsed = DateTime.tryParse(normalized);
+  if (parsed == null) {
+    throw StoreError(
+      'started_at must be an ISO-8601 time such as 2026-12-05T14:30:00Z.',
+    );
+  }
+  return parsed.toUtc().millisecondsSinceEpoch ~/ 1000;
+}
+
+num? _parseNumber(String name, Object? value, {required bool integer}) {
+  if (value == null) return null;
+  if (value is bool) throw StoreError('$name must be a number.');
+  num parsed;
+  if (value is num) {
+    parsed = value;
+  } else if (value is String) {
+    final trimmed = value.trim();
+    final bounded = trimmed.length > 40 ? trimmed.substring(0, 40) : trimmed;
+    final n = num.tryParse(bounded);
+    if (n == null) throw StoreError('$name must be a number.');
+    parsed = n;
+  } else {
+    throw StoreError('$name must be a number.');
+  }
+  if (parsed is double && !parsed.isFinite) {
+    throw StoreError('$name must be a finite number.');
+  }
+  return integer ? parsed.toInt() : parsed.toDouble();
+}
+
+int? _parseTokens(String name, Object? value) {
+  final n = _parseNumber(name, value, integer: true) as int?;
+  if (n == null) return null;
+  if (n < 0) throw StoreError('$name cannot be negative.');
+  return n > maxTokens ? maxTokens : n;
+}
+
+double? _parseCost(Object? value) {
+  final n = _parseNumber('cost_usd', value, integer: false) as double?;
+  if (n == null) return null;
+  if (n < 0) throw StoreError('cost_usd cannot be negative.');
+  final clamped = n > maxCostUsd ? maxCostUsd : n;
+  return double.parse(clamped.toStringAsFixed(6));
+}
+
+int? _parseDurationSeconds(Object? value) {
+  final n = _parseNumber('duration_minutes', value, integer: false) as double?;
+  if (n == null) return null;
+  var minutes = n.round();
+  if (minutes < 0) minutes = 0;
+  if (minutes > maxDurationMinutes) minutes = maxDurationMinutes;
+  return minutes * 60;
+}
+
+int _clampInt(Object? value, int lo, int hi, int fallback) {
+  if (value == null || value is bool) return fallback;
+  int n;
+  if (value is int) {
+    n = value;
+  } else if (value is double) {
+    if (!value.isFinite) return fallback;
+    n = value.toInt();
+  } else if (value is String) {
+    final d = double.tryParse(value.trim());
+    if (d == null || !d.isFinite) return fallback;
+    n = d.toInt();
+  } else {
+    return fallback;
+  }
+  if (n < lo) return lo;
+  if (n > hi) return hi;
+  return n;
+}
+
+int? _validateOwnerPid(Object? value) {
+  if (value == null) return null;
+  if (value is! int || value < 1 || value > maxPid) {
+    throw StoreError('owner_pid must be a process id.');
+  }
+  return value;
+}
+
+int? _validateOwnerStarttime(Object? value) {
+  if (value == null) return null;
+  if (value is! int || value < 0) {
+    throw StoreError('owner_starttime must be a non-negative whole number.');
+  }
+  return value;
+}
+
+List<String> _loadStringList(Object? raw) {
+  if (raw is! String || raw.length > 200000) return <String>[];
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return <String>[];
+    return decoded.take(50).whereType<String>().toList();
+  } on Object {
+    return <String>[];
+  }
+}
+
+String _formatSeconds(Object? seconds) {
+  final s = _clampInt(seconds, 0, 1000000000000, 0);
+  if (s < 60) return s > 0 ? 'under 1 min' : '0 min';
+  final totalMinutes = s ~/ 60;
+  final hours = totalMinutes ~/ 60;
+  final minutes = totalMinutes % 60;
+  return hours > 0 ? '$hours h ${_pad2(minutes)} min' : '$minutes min';
+}
+
+String _formatIntWithCommas(int n) {
+  final neg = n < 0;
+  final digits = (neg ? -n : n).toString();
+  final buf = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
+    buf.write(digits[i]);
+  }
+  return neg ? '-$buf' : buf.toString();
+}
+
+String _formatUsd(double amount) {
+  final fixed = amount.toStringAsFixed(2);
+  final dot = fixed.indexOf('.');
+  final whole = int.parse(fixed.substring(0, dot));
+  return '\$${_formatIntWithCommas(whole)}${fixed.substring(dot)}';
+}
+
+/// The AI Monitor SQLite work-log store. Create via [openStore].
+class Store {
+  Store._(
+    Database db,
+    this.dataDir,
+    this.dbPath, {
+    required this.topicCache,
+    String? configPath,
+    Map<String, String>? environment,
+    int Function()? clock,
+    String procRoot = '/proc',
+    int? expectedUid,
+  }) : _db = db,
+       _configPath = configPath,
+       _environment = environment,
+       _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000),
+       _procRoot = procRoot,
+       _expectedUid = expectedUid;
+
+  Database? _db;
+  final String dataDir;
+  final String dbPath;
+  final TopicKeyCache topicCache;
+  final String? _configPath;
+  final Map<String, String>? _environment;
+  final int Function() _clock;
+  final String _procRoot;
+  final int? _expectedUid;
+
+  /// Close the underlying SQLite connection.
+  void close() {
+    final db = _db;
+    if (db != null) {
+      _db = null;
+      db.dispose();
+    }
+  }
+
+  int _now() => _clock();
+
+  T _guard<T>(T Function(Database db) body) {
+    final db = _db;
+    if (db == null) throw StoreError('The work log is closed.');
+    try {
+      return body(db);
+    } on StoreError {
+      rethrow;
+    } on SqliteException catch (e) {
+      final lower = e.message.toLowerCase();
+      if (lower.contains('locked') ||
+          lower.contains('busy') ||
+          e.extendedResultCode == 5 ||
+          e.extendedResultCode == 6) {
+        throw StoreError('The work log is busy right now; please try again.');
+      }
+      if (lower.contains('not a database') ||
+          lower.contains('malformed') ||
+          lower.contains('corrupt')) {
+        throw StoreError('The work log database is damaged or not a database.');
+      }
+      throw StoreError('The work log could not be read or written.');
+    }
+  }
+
+  T _tx<T>(Database db, T Function(Database db) body) {
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      final result = body(db);
+      db.execute('COMMIT');
+      return result;
+    } on TopicMuted {
+      // Muted-topic deletion inside update/finish must be committed before rethrowing.
+      db.execute('COMMIT');
+      rethrow;
+    } on Object {
+      try {
+        db.execute('ROLLBACK');
+      } on Object {
+        // Ignore secondary rollback errors.
+      }
+      rethrow;
+    }
+  }
+
+  void _fixWalModes() {
+    for (final suffix in const ['-wal', '-shm']) {
+      try {
+        checkDbFile(
+          '$dbPath$suffix',
+          label: 'database file',
+          expectedUid: _expectedUid,
+        );
+      } on StoreError {
+        rethrow;
+      } on Object {
+        // Vanished cleanly between stat and chmod.
+      }
+    }
+  }
+
+  int _liveSeconds(Row row, int now) {
+    var seconds = (row['active_seconds'] as int?) ?? 0;
+    if (row['status'] == 'active') {
+      final since = _parseIsoUtc(row['updated_at']);
+      if (since != null && now > since) {
+        seconds += now - since;
+      }
+    }
+    return seconds;
+  }
+
+  Map<String, Object?> _workMap(Row row, int now) {
+    final out = <String, Object?>{};
+    for (final col in _publicColumns) {
+      out[col] = row[col];
+    }
+    out['highlights'] = _loadStringList(row['highlights_json']);
+    out['tags'] = _loadStringList(row['tags_json']);
+    out['active_seconds'] = _liveSeconds(row, now);
+    return out;
+  }
+
+  Row? _row(Database db, String workId) {
+    final rows = db.select('SELECT * FROM works WHERE id = ?', [workId]);
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  void _addNote(Database db, String workId, String ts, String kind, [String? text]) {
+    db.execute(
+      'INSERT INTO notes (work_id, ts, kind, text) VALUES (?, ?, ?, ?)',
+      [workId, ts, kind, text],
+    );
+    final count =
+        (db.select('SELECT COUNT(*) FROM notes WHERE work_id = ?', [workId]).first.columnAt(0)
+            as int?) ??
+        0;
+    final excess = count - notesPerWork;
+    if (excess > 0) {
+      db.execute(
+        'DELETE FROM notes WHERE id IN ('
+        "SELECT id FROM notes WHERE work_id = ? AND kind != 'start' "
+        'ORDER BY id LIMIT ?)',
+        [workId, excess],
+      );
+    }
+  }
+
+  String _newId(int now) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true);
+    final stamp =
+        '${_pad4(dt.year)}${_pad2(dt.month)}${_pad2(dt.day)}-'
+        '${_pad2(dt.hour)}${_pad2(dt.minute)}${_pad2(dt.second)}';
+    final hex = List<String>.generate(
+      3,
+      (_) => _secureRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return 'w-$stamp-$hex';
+  }
+
+  String _insertWork(Database db, Map<String, Object?> values) {
+    final keys = values.keys.where((k) => k != 'id').toList();
+    final colsSql = keys.join(', ');
+    final marksSql = List<String>.filled(keys.length, '?').join(', ');
+    final params = keys.map((k) => values[k]).toList();
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final id = _newId(_now());
+      try {
+        db.execute(
+          'INSERT INTO works (id, $colsSql) VALUES (?, $marksSql)',
+          [id, ...params],
+        );
+        return id;
+      } on SqliteException catch (e) {
+        if (e.extendedResultCode == 19 ||
+            e.message.toLowerCase().contains('unique') ||
+            e.message.toLowerCase().contains('constraint')) {
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw StoreError('Could not create a new work id; please try again.');
+  }
+
+  int _deleteWorks(Database db, List<String> ids) {
+    if (ids.isEmpty) return 0;
+    db.execute('PRAGMA secure_delete = ON');
+    try {
+      var deleted = 0;
+      for (final workId in ids) {
+        db.execute('DELETE FROM works WHERE id = ?', [workId]);
+        if (db.updatedRows > 0) deleted += db.updatedRows;
+      }
+      return deleted;
+    } finally {
+      db.execute('PRAGMA secure_delete = OFF');
+    }
+  }
+
+  String _choices(List<Row> rows) {
+    final parts = rows
+        .take(10)
+        .map((r) => '${r['id']} "${r['title']}"')
+        .toList();
+    final more = rows.length > 10 ? ' and ${rows.length - 10} more' : '';
+    return '${parts.join('; ')}$more';
+  }
+
+  /// Resolve a target work row with strict `owner_pid` + `owner_starttime` isolation.
+  ///
+  /// Addresses Known Low #3: when `ownerPid` is provided, `ownerStarttime` is
+  /// compared strictly (`row['owner_starttime'] == ownerStarttime`) so a caller
+  /// with missing `ownerStarttime` (`null`) can NEVER match a work row whose
+  /// `owner_starttime` is non-null.
+  Row _resolve(
+    Database db,
+    Object? workId,
+    Object? rawOwnerPid,
+    Object? rawOwnerStarttime,
+  ) {
+    final ownerPid = _validateOwnerPid(rawOwnerPid);
+    final ownerStarttime = ownerPid != null
+        ? _validateOwnerStarttime(rawOwnerStarttime)
+        : null;
+
+    bool owned(Row row) =>
+        row['owner_pid'] == ownerPid &&
+        row['owner_starttime'] == ownerStarttime;
+
+    if (workId != null) {
+      if (workId is! String || !_workIdRe.hasMatch(workId)) {
+        throw StoreError('Unknown work id.');
+      }
+      final row = _row(db, workId);
+      if (ownerPid != null) {
+        if (row == null || !owned(row)) {
+          throw StoreError('That work was not started in this connection.');
+        }
+        return row;
+      }
+      if (row == null) {
+        throw StoreError('No work with id $workId.');
+      }
+      return row;
+    }
+
+    final openRows = db.select(
+      "SELECT * FROM works WHERE status IN ('active','paused') "
+      'ORDER BY started_at DESC LIMIT 200',
+    );
+    if (ownerPid != null) {
+      final mine = openRows.where(owned).toList();
+      if (mine.length == 1) return mine.first;
+      if (mine.length > 1) {
+        throw StoreError(
+          'This connection has more than one open work; pass work_id, '
+          'one of: ${_choices(mine)}.',
+        );
+      }
+      throw StoreError(
+        'This connection has no open work. Start one with work_start first.',
+      );
+    }
+    if (openRows.length == 1) return openRows.first;
+    if (openRows.isEmpty) {
+      throw StoreError('There is no open work. Start one with work_start first.');
+    }
+    throw StoreError(
+      'More than one work is open; pass work_id, one of: ${_choices(openRows)}.',
+    );
+  }
+
+  void _requireOpen(Row row) {
+    if (row['status'] == 'done') {
+      throw StoreError('Work ${row['id']} "${row['title']}" is already finished.');
+    }
+  }
+
+  List<String> _readMuted() => mutedTopicsFromConfig(
+    configPath: _configPath,
+    environment: _environment,
+    expectedUid: _expectedUid,
+  );
+
+  // ------------------------------------------------------------------ Public API
+
+  /// Start a new active work entry.
+  Map<String, Object?> start(
+    Object? title, {
+    Object? topic,
+    Object? description,
+    Object? agent,
+    Object? model,
+    Object? client,
+    Object? language,
+    Object? tags,
+    Object? ownerPid,
+    Object? ownerStarttime,
+  }) => _guard((db) {
+    final rawTopic = sanitizeText(topic, fieldCaps['topic']!);
+    final cleanTopic = rawTopic.isEmpty ? defaultTopic : rawTopic;
+    if (_readMuted().contains(topicKey(cleanTopic))) {
+      throw TopicMuted();
+    }
+    final cleanTitle = sanitizeText(title, fieldCaps['title']!);
+    if (cleanTitle.isEmpty) {
+      throw StoreError(
+        'A title is required: say in plain words what the work is about.',
+      );
+    }
+    final cleanDesc = sanitizeText(
+      description,
+      fieldCaps['description']!,
+      multiline: true,
+    );
+    final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
+    final cleanAgent = cleanAgentRaw.isEmpty ? null : agentLabel(cleanAgentRaw);
+    final cleanModel = sanitizeText(model, fieldCaps['model']!);
+    final cleanClient = sanitizeText(client, fieldCaps['client']!);
+    final cleanLang = sanitizeText(language, fieldCaps['language']!);
+    final cleanTags = sanitizeList(
+      tags,
+      fieldCaps['tag']!,
+      maxTags,
+      casefoldDedupe: true,
+    ).take(maxTags).toList();
+    final pid = _validateOwnerPid(ownerPid);
+    final st = _validateOwnerStarttime(ownerStarttime);
+    final billing = billingForAgent(
+      cleanAgent,
+      configPath: _configPath,
+      environment: _environment,
+      expectedUid: _expectedUid,
+    );
+
+    late final Row inserted;
+    late final int now;
+    _tx(db, (conn) {
+      now = _now();
+      final ts = _isoUtc(now);
+      final workId = _insertWork(conn, {
+        'title': cleanTitle,
+        'topic': cleanTopic,
+        'description': cleanDesc.isEmpty ? null : cleanDesc,
+        'summary': null,
+        'highlights_json': '[]',
+        'tags_json': jsonEncode(cleanTags),
+        'status': 'active',
+        'outcome': null,
+        'agent': cleanAgent,
+        'model': cleanModel.isEmpty ? null : cleanModel,
+        'client': cleanClient.isEmpty ? null : cleanClient,
+        'language': cleanLang.isEmpty ? null : cleanLang,
+        'started_at': ts,
+        'updated_at': ts,
+        'active_seconds': 0,
+        'owner_pid': pid,
+        'owner_starttime': st,
+        'billing': billing.type,
+        'billing_plan': billing.plan,
+      });
+      _addNote(conn, workId, ts, 'start');
+      inserted = _row(conn, workId)!;
+    });
+    _fixWalModes();
+    return _workMap(inserted, now);
+  });
+
+  /// Update an open work entry (title, topic, status, notes, highlights, tags, usage).
+  Map<String, Object?> update({
+    Object? workId,
+    Object? title,
+    Object? topic,
+    Object? status,
+    Object? note,
+    Object? addHighlights,
+    Object? addTags,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? costUsd,
+    Object? ownerPid,
+    Object? ownerStarttime,
+  }) => _guard((db) {
+    if (status != null && status != 'active' && status != 'paused') {
+      throw StoreError(
+        'status must be "active" or "paused"; use work_finish to end a work.',
+      );
+    }
+    final inTok = _parseTokens('input_tokens', inputTokens);
+    final outTok = _parseTokens('output_tokens', outputTokens);
+    final cost = _parseCost(costUsd);
+    final cleanTitle = title != null
+        ? sanitizeText(title, fieldCaps['title']!)
+        : '';
+    final cleanTopic = topic != null
+        ? sanitizeText(topic, fieldCaps['topic']!)
+        : '';
+    final cleanNote = note != null
+        ? sanitizeText(note, fieldCaps['note']!)
+        : '';
+    final newHighlights = sanitizeList(
+      addHighlights,
+      fieldCaps['highlight']!,
+      maxHighlights,
+    );
+    final newTags = sanitizeList(
+      addTags,
+      fieldCaps['tag']!,
+      maxTags,
+      casefoldDedupe: true,
+    );
+    final muted = _readMuted();
+
+    late final Row updated;
+    late final int now;
+    _tx(db, (conn) {
+      now = _now();
+      final ts = _isoUtc(now);
+      final row = _resolve(conn, workId, ownerPid, ownerStarttime);
+      _requireOpen(row);
+      final id = row['id'] as String;
+      if (muted.contains(topicKey(row['topic'])) ||
+          (cleanTopic.isNotEmpty && muted.contains(topicKey(cleanTopic)))) {
+        _deleteWorks(conn, [id]);
+        throw TopicMuted();
+      }
+      final activeSeconds = _liveSeconds(row, now);
+      final sets = <String, Object?>{
+        'updated_at': ts,
+        'active_seconds': activeSeconds,
+      };
+      if (cleanTitle.isNotEmpty) sets['title'] = cleanTitle;
+      if (cleanTopic.isNotEmpty) sets['topic'] = cleanTopic;
+      if (newHighlights.isNotEmpty) {
+        sets['highlights_json'] = jsonEncode(
+          mergeStringLists(
+            _loadStringList(row['highlights_json']),
+            newHighlights,
+            maxHighlights,
+            keepNewest: true,
+            casefold: false,
+          ),
+        );
+      }
+      if (newTags.isNotEmpty) {
+        sets['tags_json'] = jsonEncode(
+          mergeStringLists(
+            _loadStringList(row['tags_json']),
+            newTags,
+            maxTags,
+            keepNewest: false,
+            casefold: true,
+          ),
+        );
+      }
+      if (inTok != null) sets['input_tokens'] = inTok;
+      if (outTok != null) sets['output_tokens'] = outTok;
+      if (cost != null) sets['cost_usd'] = cost;
+
+      String? statusNote;
+      if (status == 'paused' && row['status'] == 'active') {
+        sets['status'] = 'paused';
+        sets['paused_at'] = ts;
+        statusNote = 'pause';
+      } else if (status == 'active' && row['status'] == 'paused') {
+        sets['status'] = 'active';
+        sets['paused_at'] = null;
+        statusNote = 'resume';
+      }
+
+      final assignments = sets.keys.map((k) => '$k = ?').join(', ');
+      conn.execute(
+        'UPDATE works SET $assignments WHERE id = ?',
+        [...sets.values, id],
+      );
+      if (statusNote != null) _addNote(conn, id, ts, statusNote);
+      if (cleanNote.isNotEmpty) _addNote(conn, id, ts, 'note', cleanNote);
+      updated = _row(conn, id)!;
+    });
+    return _workMap(updated, now);
+  });
+
+  /// Close an open work entry with a plain-language summary.
+  Map<String, Object?> finish({
+    Object? workId,
+    required Object? summary,
+    Object? highlights,
+    Object? outcome = 'done',
+    Object? durationMinutes,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? costUsd,
+    Object? ownerPid,
+    Object? ownerStarttime,
+  }) => _guard((db) {
+    final cleanSummary = sanitizeText(
+      summary,
+      fieldCaps['summary']!,
+      multiline: true,
+    );
+    if (cleanSummary.isEmpty) {
+      throw StoreError(
+        'A summary is required: one to three plain sentences about what was done.',
+      );
+    }
+    final resolvedOutcome = outcome ?? 'done';
+    if (resolvedOutcome is! String || !finishOutcomes.contains(resolvedOutcome)) {
+      throw StoreError('outcome must be "done", "partial" or "cancelled".');
+    }
+    final overrideSeconds = _parseDurationSeconds(durationMinutes);
+    final inTok = _parseTokens('input_tokens', inputTokens);
+    final outTok = _parseTokens('output_tokens', outputTokens);
+    final cost = _parseCost(costUsd);
+    final newHighlights = highlights != null
+        ? sanitizeList(highlights, fieldCaps['highlight']!, maxHighlights)
+        : null;
+    final muted = _readMuted();
+
+    late final Row finished;
+    late final int now;
+    _tx(db, (conn) {
+      now = _now();
+      final ts = _isoUtc(now);
+      final row = _resolve(conn, workId, ownerPid, ownerStarttime);
+      _requireOpen(row);
+      final id = row['id'] as String;
+      if (muted.contains(topicKey(row['topic']))) {
+        _deleteWorks(conn, [id]);
+        throw TopicMuted();
+      }
+      final sets = <String, Object?>{
+        'summary': cleanSummary,
+        'status': 'done',
+        'outcome': resolvedOutcome,
+        'ended_at': ts,
+        'updated_at': ts,
+        'paused_at': null,
+        'active_seconds': overrideSeconds ?? _liveSeconds(row, now),
+      };
+      if (newHighlights != null && newHighlights.isNotEmpty) {
+        sets['highlights_json'] = jsonEncode(
+          newHighlights.take(maxHighlights).toList(),
+        );
+      }
+      if (inTok != null) sets['input_tokens'] = inTok;
+      if (outTok != null) sets['output_tokens'] = outTok;
+      if (cost != null) sets['cost_usd'] = cost;
+
+      final assignments = sets.keys.map((k) => '$k = ?').join(', ');
+      conn.execute(
+        'UPDATE works SET $assignments WHERE id = ?',
+        [...sets.values, id],
+      );
+      _addNote(conn, id, ts, 'finish', resolvedOutcome);
+      finished = _row(conn, id)!;
+    });
+    return _workMap(finished, now);
+  });
+
+  /// Log an already-finished task in a single call.
+  Map<String, Object?> log(
+    Object? title,
+    Object? summary, {
+    Object? topic,
+    Object? highlights,
+    Object? outcome = 'done',
+    Object? agent,
+    Object? model,
+    Object? client,
+    Object? startedAt,
+    Object? durationMinutes = 5,
+    Object? tags,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? costUsd,
+  }) => _guard((db) {
+    final cleanTitle = sanitizeText(title, fieldCaps['title']!);
+    if (cleanTitle.isEmpty) {
+      throw StoreError(
+        'A title is required: say in plain words what the work was about.',
+      );
+    }
+    final rawTopic = sanitizeText(topic, fieldCaps['topic']!);
+    final cleanTopic = rawTopic.isEmpty ? defaultTopic : rawTopic;
+    if (_readMuted().contains(topicKey(cleanTopic))) {
+      throw TopicMuted();
+    }
+    final cleanSummary = sanitizeText(
+      summary,
+      fieldCaps['summary']!,
+      multiline: true,
+    );
+    if (cleanSummary.isEmpty) {
+      throw StoreError(
+        'A summary is required: one to three plain sentences about what was done.',
+      );
+    }
+    final resolvedOutcome = outcome ?? 'done';
+    if (resolvedOutcome is! String || !finishOutcomes.contains(resolvedOutcome)) {
+      throw StoreError('outcome must be "done", "partial" or "cancelled".');
+    }
+    final duration = _parseDurationSeconds(durationMinutes ?? 5)!;
+    final inTok = _parseTokens('input_tokens', inputTokens);
+    final outTok = _parseTokens('output_tokens', outputTokens);
+    final cost = _parseCost(costUsd);
+    final now = _now();
+
+    late final int startTs;
+    late final int endTs;
+    if (startedAt != null) {
+      final parsedStart = _parseUserTime(startedAt);
+      if (parsedStart > now + 60) {
+        throw StoreError('started_at lies in the future.');
+      }
+      startTs = parsedStart < now ? parsedStart : now;
+      endTs = (startTs + duration) < now ? (startTs + duration) : now;
+    } else {
+      endTs = now;
+      startTs = now - duration;
+    }
+
+    final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
+    final cleanAgent = cleanAgentRaw.isEmpty ? null : agentLabel(cleanAgentRaw);
+    final cleanModel = sanitizeText(model, fieldCaps['model']!);
+    final cleanClient = sanitizeText(client, fieldCaps['client']!);
+    final cleanHighlights = sanitizeList(
+      highlights,
+      fieldCaps['highlight']!,
+      maxHighlights,
+    ).take(maxHighlights).toList();
+    final cleanTags = sanitizeList(
+      tags,
+      fieldCaps['tag']!,
+      maxTags,
+      casefoldDedupe: true,
+    ).take(maxTags).toList();
+    final billing = billingForAgent(
+      cleanAgent,
+      configPath: _configPath,
+      environment: _environment,
+      expectedUid: _expectedUid,
+    );
+
+    late final Row inserted;
+    _tx(db, (conn) {
+      final workId = _insertWork(conn, {
+        'title': cleanTitle,
+        'topic': cleanTopic,
+        'description': null,
+        'summary': cleanSummary,
+        'highlights_json': jsonEncode(cleanHighlights),
+        'tags_json': jsonEncode(cleanTags),
+        'status': 'done',
+        'outcome': resolvedOutcome,
+        'agent': cleanAgent,
+        'model': cleanModel.isEmpty ? null : cleanModel,
+        'client': cleanClient.isEmpty ? null : cleanClient,
+        'language': null,
+        'started_at': _isoUtc(startTs),
+        'updated_at': _isoUtc(now),
+        'ended_at': _isoUtc(endTs),
+        'active_seconds': duration,
+        'paused_at': null,
+        'input_tokens': inTok,
+        'output_tokens': outTok,
+        'cost_usd': cost,
+        'owner_pid': null,
+        'owner_starttime': null,
+        'billing': billing.type,
+        'billing_plan': billing.plan,
+      });
+      _addNote(conn, workId, _isoUtc(startTs), 'start');
+      _addNote(conn, workId, _isoUtc(endTs), 'finish', resolvedOutcome);
+      inserted = _row(conn, workId)!;
+    });
+    _fixWalModes();
+    return _workMap(inserted, now);
+  });
+
+  /// Fetch one work entry by id (including its `notes`), or `null`.
+  Map<String, Object?>? get(Object? workId) => _guard((db) {
+    if (workId is! String || !_workIdRe.hasMatch(workId)) return null;
+    final now = _now();
+    final row = _row(db, workId);
+    if (row == null) return null;
+    final notes = db.select(
+      'SELECT ts, kind, text FROM notes WHERE work_id = ? ORDER BY id LIMIT ?',
+      [workId, notesPerWork],
+    );
+    final work = _workMap(row, now);
+    work['notes'] = notes
+        .map((n) => <String, Object?>{
+          'ts': n['ts'],
+          'kind': n['kind'],
+          'text': n['text'],
+        })
+        .toList();
+    return work;
+  });
+
+  ({
+    int? days,
+    int? cutoff,
+    List<String> where,
+    List<Object?> params,
+    String? topicFilter,
+    String? agentFilter,
+  }) _buildWindow({
+    required Object? days,
+    required Object? topic,
+    required Object? agent,
+    required int now,
+    required bool allowAll,
+  }) {
+    final where = <String>[];
+    final params = <Object?>[];
+    int? resolvedDays;
+    int? cutoff;
+    if (allowAll && days == null) {
+      where.add('1');
+    } else {
+      resolvedDays = _clampInt(days, 1, maxDays, 7);
+      cutoff = now - resolvedDays * 86400;
+      where.add(
+        "(status IN ('active','paused') OR COALESCE(ended_at, updated_at) >= ?)",
+      );
+      params.add(_isoUtc(cutoff));
+    }
+    final cleanTopic = topic != null ? sanitizeText(topic, fieldCaps['topic']!) : '';
+    String? topicFilter;
+    if (cleanTopic.isNotEmpty) {
+      where.add('aim_topic_loose(topic) = ?');
+      params.add(topicLoose(cleanTopic));
+      topicFilter = cleanTopic;
+    }
+    final cleanAgent = agent != null ? sanitizeText(agent, fieldCaps['agent']!) : '';
+    String? agentFilter;
+    if (cleanAgent.isNotEmpty) {
+      where.add('agent = ? COLLATE NOCASE');
+      params.add(cleanAgent);
+      agentFilter = cleanAgent;
+    }
+    return (
+      days: resolvedDays,
+      cutoff: cutoff,
+      where: where,
+      params: params,
+      topicFilter: topicFilter,
+      agentFilter: agentFilter,
+    );
+  }
+
+  /// List works matching optional filters (`days`, `topic`, `agent`, `status`, `query`, `limit`).
+  List<Map<String, Object?>> list({
+    Object? days = 7,
+    Object? topic,
+    Object? agent,
+    Object? status = 'all',
+    Object? query,
+    Object? limit = 20,
+  }) => _guard((db) {
+    const statusMap = <String, List<String>?>{
+      'all': null,
+      'active': ['active'],
+      'paused': ['paused'],
+      'done': ['done'],
+      'completed': ['done'],
+      'open': ['active', 'paused'],
+    };
+    final key = status ?? 'all';
+    if (key is! String || !statusMap.containsKey(key)) {
+      throw StoreError('status must be "active", "paused", "done" or "all".');
+    }
+    final effectiveLimit = _clampInt(limit, 1, maxLimit, 20);
+    final now = _now();
+    final win = _buildWindow(
+      days: days,
+      topic: topic,
+      agent: agent,
+      now: now,
+      allowAll: false,
+    );
+    final where = List<String>.from(win.where);
+    final params = List<Object?>.from(win.params);
+
+    final statuses = statusMap[key];
+    if (statuses != null) {
+      final marks = List<String>.filled(statuses.length, '?').join(', ');
+      where.add('status IN ($marks)');
+      params.addAll(statuses);
+    }
+
+    final cleanQuery = query != null ? sanitizeText(query, fieldCaps['query']!) : '';
+    if (cleanQuery.isNotEmpty) {
+      final escaped = cleanQuery
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      final pattern = '%$escaped%';
+      where.add(
+        "(COALESCE(title,'') LIKE ? ESCAPE '\\' OR "
+        "COALESCE(topic,'') LIKE ? ESCAPE '\\' OR "
+        "COALESCE(summary,'') LIKE ? ESCAPE '\\' OR "
+        "COALESCE(highlights_json,'') LIKE ? ESCAPE '\\')",
+      );
+      params.addAll([pattern, pattern, pattern, pattern]);
+    }
+
+    params.add(effectiveLimit);
+    final rows = db.select(
+      'SELECT * FROM works WHERE ${where.join(' AND ')} '
+      'ORDER BY started_at DESC, id DESC LIMIT ?',
+      params,
+    );
+    return rows.map((r) => _workMap(r, now)).toList();
+  });
+
+  /// Return currently open (active or paused) works with live `active_seconds`.
+  List<Map<String, Object?>> active() => _guard((db) {
+    final now = _now();
+    final rows = db.select(
+      "SELECT * FROM works WHERE status IN ('active','paused') "
+      'ORDER BY started_at DESC LIMIT ?',
+      [activeLimit],
+    );
+    return rows.map((r) => _workMap(r, now)).toList();
+  });
+
+  /// Aggregate totals, grouped stats, billing breakdown, and latest items.
+  ///
+  /// Passing `days: null` means no cutoff (everything kept); otherwise clamped `1..365`.
+  Map<String, Object?> report({
+    Object? days = 7,
+    Object? groupBy = 'day',
+    Object? topic,
+    Object? agent,
+  }) => _guard((db) {
+    final resolvedGroup = groupBy ?? 'day';
+    if (resolvedGroup is! String || !groupByModes.contains(resolvedGroup)) {
+      throw StoreError('group_by must be "day", "topic" or "agent".');
+    }
+    final now = _now();
+    final win = _buildWindow(
+      days: days,
+      topic: topic,
+      agent: agent,
+      now: now,
+      allowAll: true,
+    );
+    final cond = win.where.join(' AND ');
+    final liveExpr =
+        "(CASE WHEN status = 'active' THEN active_seconds + MAX(0, $now - "
+        "COALESCE(CAST(strftime('%s', updated_at) AS INTEGER), $now)) "
+        'ELSE active_seconds END)';
+    final aggregates =
+        'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(input_tokens) AS itok, '
+        'SUM(output_tokens) AS otok, SUM(cost_usd) AS cost';
+
+    final totalRow = db.select(
+      'SELECT $aggregates FROM works WHERE $cond',
+      win.params,
+    ).first;
+
+    final String keyExpr;
+    final String orderBy;
+    final List<Object?> groupParams;
+    if (resolvedGroup == 'day') {
+      keyExpr = "COALESCE(date(started_at, 'localtime'), '?')";
+      orderBy = 'k DESC';
+      groupParams = win.params;
+    } else if (resolvedGroup == 'topic') {
+      keyExpr = "COALESCE(NULLIF(topic, ''), ?)";
+      orderBy = 'secs DESC, k';
+      groupParams = [defaultTopic, ...win.params];
+    } else {
+      keyExpr = "COALESCE(NULLIF(agent, ''), 'unknown')";
+      orderBy = 'secs DESC, k';
+      groupParams = win.params;
+    }
+
+    final groupRows = db.select(
+      'SELECT $keyExpr AS k, $aggregates FROM works WHERE $cond '
+      'GROUP BY k ORDER BY $orderBy LIMIT $reportGroupsLimit',
+      groupParams,
+    );
+
+    final billingRows = db.select(
+      "SELECT COALESCE(billing, 'unset') AS k, "
+      "CASE WHEN billing = 'subscription' THEN NULLIF(billing_plan, '') END AS p, "
+      'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(cost_usd) AS cost '
+      'FROM works WHERE $cond '
+      'GROUP BY k, p ORDER BY secs DESC, k, p LIMIT $reportGroupsLimit',
+      win.params,
+    );
+
+    final itemRows = db.select(
+      'SELECT *, $liveExpr AS live_secs FROM works WHERE $cond '
+      'ORDER BY started_at DESC, id DESC LIMIT ${reportItemsLimit + 1}',
+      win.params,
+    );
+
+    double? roundMoney(Object? value) {
+      if (value is! num || !value.isFinite) return null;
+      return double.parse(value.toDouble().toStringAsFixed(6));
+    }
+
+    Map<String, Object?> numbers(Row r) => <String, Object?>{
+      'works': (r['n'] as int?) ?? 0,
+      'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
+      'input_tokens': r['itok'] is num ? (r['itok'] as num).toInt() : null,
+      'output_tokens': r['otok'] is num ? (r['otok'] as num).toInt() : null,
+      'cost_usd': roundMoney(r['cost']),
+    };
+
+    return <String, Object?>{
+      'period': <String, Object?>{
+        'from': win.cutoff != null ? _isoUtc(win.cutoff!) : null,
+        'to': _isoUtc(now),
+        'days': win.days,
+      },
+      'group_by': resolvedGroup,
+      'filters': <String, Object?>{
+        'topic': win.topicFilter,
+        'agent': win.agentFilter,
+      },
+      'totals': numbers(totalRow),
+      'groups': groupRows
+          .map((g) => <String, Object?>{'key': g['k'], ...numbers(g)})
+          .toList(),
+      'by_billing': billingRows
+          .map(
+            (b) => <String, Object?>{
+              'key': b['k'],
+              'plan': b['p'],
+              'works': (b['n'] as int?) ?? 0,
+              'active_seconds': ((b['secs'] as num?) ?? 0).toInt(),
+              'cost_usd': roundMoney(b['cost']),
+            },
+          )
+          .toList(),
+      'items': itemRows
+          .take(reportItemsLimit)
+          .map(
+            (r) => <String, Object?>{
+              'id': r['id'],
+              'title': r['title'],
+              'topic': r['topic'],
+              'agent': r['agent'],
+              'status': r['status'],
+              'outcome': r['outcome'],
+              'started_at': r['started_at'],
+              'ended_at': r['ended_at'],
+              'active_seconds': ((r['live_secs'] as num?) ?? 0).toInt(),
+              'summary': r['summary'],
+              'highlights': _loadStringList(r['highlights_json']),
+              'billing': r['billing'],
+              'billing_plan': r['billing_plan'],
+            },
+          )
+          .toList(),
+      'items_truncated': itemRows.length > reportItemsLimit,
+    };
+  });
+
+  /// Plain readable Markdown for a [report] result (English in v1).
+  String reportMarkdown(Map<String, Object?> report, {String language = 'en'}) {
+    final period = report['period'] is Map
+        ? Map<String, Object?>.from(report['period'] as Map)
+        : const <String, Object?>{};
+    final totals = report['totals'] is Map
+        ? Map<String, Object?>.from(report['totals'] as Map)
+        : const <String, Object?>{};
+    final rawGroupBy = report['group_by'];
+    final groupBy = rawGroupBy is String && groupByModes.contains(rawGroupBy)
+        ? rawGroupBy
+        : 'day';
+
+    String sliceDate(Object? v) {
+      final s = v?.toString() ?? '';
+      return mdInline(s.length >= 10 ? s.substring(0, 10) : s);
+    }
+
+    final lines = <String>['# AI work report', ''];
+    final end = sliceDate(period['to']);
+    if (period.containsKey('days') && period['days'] == null) {
+      lines.add('Period: everything kept, up to $end');
+    } else {
+      final start = sliceDate(period['from']);
+      final daysNum = _clampInt(period['days'], 0, maxRetentionDays, 0);
+      lines.add('Period: $start to $end ($daysNum days)');
+    }
+    lines.add('');
+    lines.add('- Works: ${_clampInt(totals['works'], 0, 1000000000, 0)}');
+    lines.add('- Active time: ${_formatSeconds(totals['active_seconds'])}');
+    final itok = totals['input_tokens'];
+    final otok = totals['output_tokens'];
+    if (itok != null || otok != null) {
+      final inNum = _clampInt(itok, 0, 1000000000000000, 0);
+      final outNum = _clampInt(otok, 0, 1000000000000000, 0);
+      lines.add(
+        '- Tokens: ${_formatIntWithCommas(inNum)} in, ${_formatIntWithCommas(outNum)} out',
+      );
+    }
+    final cost = totals['cost_usd'];
+    if (cost is num && cost.isFinite) {
+      lines.add('- Cost: ${_formatUsd(cost.toDouble())}');
+    }
+
+    final groups = report['groups'] is List ? report['groups'] as List : const [];
+    if (groups.isNotEmpty) {
+      const titles = {'day': 'By day', 'topic': 'By topic', 'agent': 'By agent'};
+      const columns = {'day': 'Day', 'topic': 'Topic', 'agent': 'Agent'};
+      lines.addAll([
+        '',
+        '## ${titles[groupBy]}',
+        '',
+        '| ${columns[groupBy]} | Works | Active time |',
+        '| --- | ---: | ---: |',
+      ]);
+      for (final rawGroup in groups.take(reportGroupsLimit)) {
+        if (rawGroup is! Map) continue;
+        lines.add(
+          '| ${mdInline(rawGroup['key'])} | '
+          '${_clampInt(rawGroup['works'], 0, 1000000000, 0)} | '
+          '${_formatSeconds(rawGroup['active_seconds'])} |',
+        );
+      }
+    }
+
+    final items = report['items'] is List ? report['items'] as List : const [];
+    lines.addAll(['', '## Works', '']);
+    if (items.isEmpty) {
+      lines.add('No work was logged in this period.');
+    }
+    for (final rawItem in items.take(reportItemsLimit)) {
+      if (rawItem is! Map) continue;
+      final meta = <String>[
+        mdInline(rawItem['topic']),
+        mdInline(rawItem['agent']),
+      ].where((s) => s.isNotEmpty).toList();
+      final state = (rawItem['outcome'] ?? rawItem['status'] ?? '').toString();
+      var head = '- **${mdInline(rawItem['title'])}**';
+      if (meta.isNotEmpty) head += ' (${meta.join(', ')})';
+      head += ': ${_formatSeconds(rawItem['active_seconds'])}';
+      if (state.isNotEmpty) {
+        head += ', ${mdInline(state.replaceAll('_', ' '))}';
+      }
+      lines.add(head);
+      final summary = rawItem['summary'];
+      if (summary is String && summary.isNotEmpty) {
+        lines.add('  ${mdInline(summary)}');
+      }
+      final highlights = rawItem['highlights'] is List
+          ? rawItem['highlights'] as List
+          : const [];
+      for (final h in highlights.take(maxHighlights)) {
+        lines.add('  - ${mdInline(h)}');
+      }
+    }
+
+    if (report['items_truncated'] == true) {
+      lines.addAll(['', 'Only the latest $reportItemsLimit works are listed.']);
+    }
+    return '${lines.join('\n')}\n';
+  }
+
+  // --------------------------------------------------------- Auto-close & prune
+
+  void _autoCloseRow(
+    Database db,
+    Row row,
+    int now, {
+    required bool foldToNow,
+    required List<String> muted,
+  }) {
+    final id = row['id'] as String;
+    if (muted.contains(topicKey(row['topic']))) {
+      _deleteWorks(db, [id]);
+      return;
+    }
+    final ts = _isoUtc(now);
+    final seconds = foldToNow
+        ? _liveSeconds(row, now)
+        : ((row['active_seconds'] as int?) ?? 0);
+    final highlights = _loadStringList(row['highlights_json']);
+    var summary = (row['title'] as String?) ?? '';
+    if (highlights.isNotEmpty) {
+      summary = '$summary. Highlights: ${highlights.join('; ')}';
+    }
+    summary = sanitizeText(summary, fieldCaps['summary']!, multiline: true);
+    db.execute(
+      "UPDATE works SET status = 'done', outcome = 'auto_closed', summary = ?, "
+      'ended_at = ?, updated_at = ?, paused_at = NULL, active_seconds = ? WHERE id = ?',
+      [summary, ts, ts, seconds, id],
+    );
+    _addNote(
+      db,
+      id,
+      ts,
+      'auto_closed',
+      "Closed automatically because the agent's connection ended.",
+    );
+  }
+
+  /// Close open works owned by `(ownerPid, ownerStarttime)` (on MCP stdin EOF).
+  int autoCloseOwned(Object? ownerPid, Object? ownerStarttime) => _guard((db) {
+    final pid = _validateOwnerPid(ownerPid);
+    final st = _validateOwnerStarttime(ownerStarttime);
+    if (pid == null) return 0;
+    final muted = _readMuted();
+    return _tx(db, (conn) {
+      final now = _now();
+      final rows = conn.select(
+        "SELECT * FROM works WHERE status IN ('active','paused') "
+        'AND owner_pid = ? AND owner_starttime IS ? LIMIT ?',
+        [pid, st, autoCloseLimit],
+      );
+      for (final row in rows) {
+        _autoCloseRow(conn, row, now, foldToNow: true, muted: muted);
+      }
+      return rows.length;
+    });
+  });
+
+  /// Close open works whose owner process is no longer alive (reads `/proc` only).
+  int autoCloseOrphans() => _guard((db) {
+    final rows = db.select(
+      "SELECT id, owner_pid, owner_starttime FROM works WHERE status IN ('active','paused') "
+      'AND owner_pid IS NOT NULL LIMIT ?',
+      [orphanScanLimit],
+    );
+    final alive = <(int, int?), bool>{};
+    final dead = <String>[];
+    for (final row in rows) {
+      final pid = row['owner_pid'] as int;
+      final st = row['owner_starttime'] as int?;
+      final key = (pid, st);
+      final isAlive = alive.putIfAbsent(
+        key,
+        () => isOwnerAlive(
+          pid,
+          st,
+          procRoot: _procRoot,
+          expectedUid: _expectedUid,
+        ),
+      );
+      if (!isAlive) dead.add(row['id'] as String);
+    }
+    if (dead.isEmpty) return 0;
+    final muted = _readMuted();
+    return _tx(db, (conn) {
+      final now = _now();
+      var closed = 0;
+      for (final id in dead) {
+        final row = _row(conn, id);
+        if (row == null || row['status'] == 'done') continue;
+        _autoCloseRow(conn, row, now, foldToNow: false, muted: muted);
+        closed++;
+      }
+      return closed;
+    });
+  });
+
+  /// Delete finished works older than the configured retention in bounded batches.
+  int prune() => _guard((db) {
+    final days = retentionDaysForPrune(
+      configPath: _configPath,
+      environment: _environment,
+      expectedUid: _expectedUid,
+    );
+    if (days == null) return 0;
+    final now = _now();
+    final cutoff = _isoUtc(now - days * 86400);
+    var total = 0;
+    for (var batch = 0; batch < pruneMaxBatches; batch++) {
+      final deleted = _tx(db, (conn) {
+        conn.execute(
+          "DELETE FROM works WHERE id IN (SELECT id FROM works WHERE status = 'done' "
+          'AND COALESCE(ended_at, updated_at) < ? ORDER BY ended_at LIMIT ?)',
+          [cutoff, pruneBatchSize],
+        );
+        return conn.updatedRows < 0 ? 0 : conn.updatedRows;
+      });
+      total += deleted;
+      if (deleted < pruneBatchSize) break;
+    }
+    _tx(db, (conn) {
+      conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('last_prune', ?) "
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        [_isoUtc(now)],
+      );
+    });
+    return total;
+  });
+
+  /// Delete every finished work and overwrite freed SQLite pages (`secure_delete`).
+  int clearAll() => _guard((db) {
+    db.execute('PRAGMA secure_delete = ON');
+    late final int deleted;
+    try {
+      deleted = _tx(db, (conn) {
+        conn.execute("DELETE FROM works WHERE status = 'done'");
+        return conn.updatedRows < 0 ? 0 : conn.updatedRows;
+      });
+    } finally {
+      db.execute('PRAGMA secure_delete = OFF');
+    }
+    try {
+      db.select('PRAGMA wal_checkpoint(TRUNCATE)');
+    } on SqliteException {
+      // Another process may hold a read lock; a later checkpoint will truncate.
+    }
+    return deleted;
+  });
+
+  // -------------------------------------------------------------------- Topics
+
+  /// Normalized muted topic keys from `config.json`.
+  List<String> mutedTopics() => _readMuted();
+
+  /// Finished works grouped by exact topic key: `[{topic, key, works}]` ordered by key.
+  List<Map<String, Object?>> topicCounts() => _guard((db) {
+    final rows = db.select(
+      "SELECT aim_topic_key(topic) AS k, topic, MAX(rowid), COUNT(*) AS n "
+      "FROM works WHERE status = 'done' GROUP BY k ORDER BY k LIMIT ?",
+      [topicListLimit],
+    );
+    return rows.map((r) {
+      final cleaned = sanitizeText(r['topic'], fieldCaps['topic']!);
+      return <String, Object?>{
+        'topic': cleaned.isEmpty ? defaultTopic : cleaned,
+        'key': r['k'] as String,
+        'works': (r['n'] as int?) ?? 0,
+      };
+    }).toList();
+  });
+
+  /// Delete every finished work matching the exact topic key of [topic].
+  ///
+  /// Requires `confirm: true`. Open works stay.
+  int deleteTopic(Object? topic, {bool confirm = false}) => _guard((db) {
+    if (!confirm) {
+      throw StoreError("Deleting a topic's works needs confirm=true.");
+    }
+    if (sanitizeText(topic, fieldCaps['topic']!).isEmpty) {
+      throw StoreError('Which topic? The topic is empty.');
+    }
+    final key = topicKey(topic);
+    final deleted = _tx(db, (conn) {
+      final ids = conn
+          .select(
+            "SELECT id FROM works WHERE status = 'done' AND aim_topic_key(topic) = ?",
+            [key],
+          )
+          .map((r) => r['id'] as String)
+          .toList();
+      return _deleteWorks(conn, ids);
+    });
+    try {
+      db.select('PRAGMA wal_checkpoint(TRUNCATE)');
+    } on SqliteException {
+      // Another process is busy with it; a later checkpoint truncates.
+    }
+    return deleted;
+  });
+
+  /// Read a value from the `meta` table (helper for diagnostics/tests).
+  String? getMeta(String key) => _guard((db) {
+    final rows = db.select('SELECT value FROM meta WHERE key = ?', [key]);
+    return rows.isEmpty ? null : rows.first['value'] as String?;
+  });
+
+  /// Current SQLite `PRAGMA user_version` (helper for diagnostics/tests).
+  int get userVersion => _guard(_userVersion);
+}
+
+/// Open (and create/migrate if needed) the shared AI Monitor SQLite work log.
+Store openStore({
+  String? dataDir,
+  String? configPath,
+  Map<String, String>? environment,
+  int Function()? clock,
+  String procRoot = '/proc',
+  int? expectedUid,
+  Map<int, SchemaMigration>? migrations,
+  int targetSchemaVersion = schemaVersion,
+  int topicCacheCapacity = defaultTopicCacheCapacity,
+}) {
+  final dir = preparePrivateDir(
+    dataDir ?? defaultDataDir(environment: environment),
+    label: 'data folder',
+    expectedUid: expectedUid,
+  );
+  final dbPath = prepareDbFiles(dir, expectedUid: expectedUid);
+  final topicCache = TopicKeyCache(capacity: topicCacheCapacity);
+
+  Database? db;
+  try {
+    db = sqlite3.open(dbPath, mode: OpenMode.readWrite);
+    db.createFunction(
+      functionName: 'aim_topic_key',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => topicCache.exact(args[0]),
+    );
+    db.createFunction(
+      functionName: 'aim_topic_loose',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => topicCache.loose(args[0]),
+    );
+    db.execute('PRAGMA busy_timeout = $busyTimeoutMs');
+    final mode = db
+        .select('PRAGMA journal_mode = WAL')
+        .first
+        .columnAt(0)
+        .toString()
+        .toLowerCase();
+    if (mode != 'wal') {
+      throw StoreError('The work log database cannot use write-ahead logging.');
+    }
+    db.execute('PRAGMA synchronous = NORMAL');
+    db.execute('PRAGMA foreign_keys = ON');
+    _runMigrations(db, migrations ?? defaultMigrations, targetSchemaVersion);
+    _normalizeAgents(db);
+  } on StoreError {
+    db?.dispose();
+    rethrow;
+  } on SqliteException catch (e) {
+    db?.dispose();
+    final lower = e.message.toLowerCase();
+    if (lower.contains('locked') ||
+        lower.contains('busy') ||
+        e.extendedResultCode == 5 ||
+        e.extendedResultCode == 6) {
+      throw StoreError('The work log is busy right now; please try again.');
+    }
+    throw StoreError('The work log database is damaged or not a database.');
+  } on Object {
+    db?.dispose();
+    rethrow;
+  }
+
+  final store = Store._(
+    db,
+    dir,
+    dbPath,
+    topicCache: topicCache,
+    configPath: configPath,
+    environment: environment,
+    clock: clock,
+    procRoot: procRoot,
+    expectedUid: expectedUid,
+  );
+  store._fixWalModes();
+  return store;
+}

@@ -1,0 +1,146 @@
+# Maprisma AI Monitor
+
+A standalone Linux desktop app that keeps a simple, readable diary of the work
+your AI assistants do for you: writing and editing texts, research, planning,
+learning, translating, emails, spreadsheets, home automation, pictures, websites,
+and coding.
+
+Works across **COSMIC**, **KDE Plasma**, **Hyprland / Omarchy**, and other
+Linux desktops, following your desktop palette, fonts, corners, and shared
+Maprisma window style (`~/.config/maprisma/windows.json`).
+
+**Made for everyone, not only developers.** You do not need to know what an MCP
+server is or edit any settings files by hand:
+
+- **Connect by dragging.** Drag an agent onto AI Monitor in the middle of the
+  Map. AI Monitor updates that agent's settings safely, saves a one-time backup
+  (`<file>.ai-monitor.bak`), and **Undo** puts it back.
+- **Plain words.** Every finished task comes back as a short note: what was
+  done, a summary, highlights, and how long it took. No code, no diffs.
+- **Choose what is recorded.** In **Settings → Topics**, switch any topic off
+  and AI Monitor stores nothing about it from then on.
+- **Works alongside the Omarchy bar widget.** Maprisma AI Monitor shares the
+  same SQLite work log (`~/.local/share/ai-monitor/ai-monitor.sqlite3`) and
+  settings (`~/.config/ai-monitor/config.json`) with
+  [omarchy-ai-monitor](https://github.com/uBruckhaus/omarchy-ai-monitor) and
+  recognizes agents already connected through the plugin without adding
+  duplicate server entries.
+- **Built-in Help in 8 languages** (English, German, French, Spanish, Italian,
+  Portuguese, Dutch, Polish), with a 3-step start.
+
+## Getting started in 3 steps
+
+1. Open **Maprisma AI Monitor** and go to the **Map** tab.
+2. Drag your AI agent onto AI Monitor in the middle (or click the agent and
+   press **Connect**; Codex and Goose show copy-and-paste guides instead).
+   Close the agent and start it again so it notices the change.
+3. Work as usual. When the agent finishes a task, it writes a short note, and
+   the task appears under **Today**, **History**, and **Stats**.
+
+Supported agents:
+- **One-click Connect / Disconnect / Undo:** Claude Code, Antigravity, Gemini CLI,
+  OpenCode, GitHub Copilot CLI, and LM Studio.
+- **Manual copy-and-paste guide:** Codex and Goose.
+
+## What is stored, and who can read it
+
+- **Recorded in the work log** (`~/.local/share/ai-monitor/ai-monitor.sqlite3`,
+  folder `0700`, files `0600`):
+  - `title`, `topic`, `description`, `summary`, `highlights`, `tags`
+  - `status`, `outcome` (`done`, `partial`, `cancelled`, `auto_closed`)
+  - `agent`, `model`, `client`, `language`
+  - `started_at`, `updated_at`, `ended_at`, `paused_at`, `active_seconds`
+  - `input_tokens`, `output_tokens`, `cost_usd` (only when reported by the agent)
+  - `billing` and `billing_plan` (payment type snapshot copied from your
+    Settings when the task starts)
+- **Secret redaction:** Text matching common secret shapes (PEM private keys,
+  URL credentials, Bearer tokens, `sk-…`, `ghp_…`/`github_pat_…`, `AIza…`,
+  `xox?-…`, `AKIA…`/`ASIA…`, `hf_…`, JWTs, and long tokens/passwords after
+  `key`/`token`/`secret`/`password` keywords) is replaced with `[REDACTED]`
+  before anything is stored.
+- **Settings:**
+  - Work-log settings shared with the Omarchy plugin:
+    `~/.config/ai-monitor/config.json` (`retention_days`, `billing`,
+    `muted_topics`, `agents_read_history`; `0600`, atomic writes; a damaged or
+    unsafe file is never overwritten).
+  - App window preferences (language, saved window size):
+    `~/.config/maprisma/ai-monitor.json` (`0600`).
+  - Shared Maprisma window transparency/blur style:
+    `~/.config/maprisma/windows.json` (read-only).
+- **Markdown exports:** Saved only when you click **Save** on History, to
+  `~/Documents/AI Monitor/ai-monitor-<date>.md` (folder `0700`, file `0600`).
+
+### What a connected assistant can do (MCP server)
+
+AI Monitor makes **no network connections**. Connected agents talk to the
+bundled stdio MCP server (`maprisma-ai-monitor-mcp`, or
+`Maprisma-AI-Monitor.AppImage mcp`).
+
+| Surface | Always (default: write-only) | Only with **Settings → Assistants may read the history** (`agents_read_history: true`) |
+| --- | --- | --- |
+| **Tools** | `work_start`, `work_update`, `work_finish`, `work_log`. `work_update` and `work_finish` can only touch works started by the same server process (`owner_pid` + `owner_starttime`); errors never name other works, and write results omit `billing` and `billing_plan`. | `work_list`, `work_report`: exposes **every** work of **every** agent including `id`, `title`, `topic`, `description`, `summary`, `highlights`, `tags`, `status`, `outcome`, `agent`, `model`, `client`, `language`, `started_at`, `updated_at`, `ended_at`, `paused_at`, `active_seconds`, `input_tokens`, `output_tokens`, `cost_usd` (cost), and `billing` / `billing_plan` (payment type). |
+| **Resources** | none | `aimonitor://active`, `aimonitor://recent` (same fields as above) |
+| **Prompts** | `finish_and_summarize` (fixed text, no work data) | `work_digest` |
+
+- The `agents_read_history` switch is off by default and is re-read from
+  `config.json` on **every** tool, resource, and prompt request.
+- Switching it **on** counts immediately for new tool lists and read requests
+  (assistants that cache tool lists see the new read tools after restarting).
+- Switching it **off** refuses reading immediately with a fixed message and no
+  data. A missing, damaged, symlinked, foreign-owned, or group/other-writable
+  `config.json` always counts as off.
+- What an assistant reads enters its context and may be sent to its provider.
+
+### Agent settings files touched by Connect / Disconnect / Undo
+
+Agent files are inspected **only while the window is open** (never while hidden
+or minimized) and are modified **only** when you click Connect, Disconnect, or
+Undo for that single agent:
+
+| Agent | MCP entry (`ai-monitor`) | Rule block (`<!-- ai-monitor:start -->` … `<!-- ai-monitor:end -->`) |
+| --- | --- | --- |
+| Claude Code | `~/.claude.json` (`mcpServers`) | `~/.claude/CLAUDE.md` |
+| Antigravity | `~/.gemini/config/mcp_config.json` (`mcpServers`) | `~/.gemini/GEMINI.md` |
+| Gemini CLI | `~/.gemini/settings.json` (`mcpServers`) | `~/.gemini/GEMINI.md` |
+| OpenCode | `~/.config/opencode/opencode.json` (`mcp`; `opencode.jsonc` is reported for manual setup) | `~/.config/opencode/AGENTS.md` |
+| GitHub Copilot CLI | `~/.copilot/mcp-config.json` (`mcpServers`) | `~/.copilot/copilot-instructions.md` |
+| LM Studio | `~/.lmstudio/mcp.json` (`mcpServers`) | none |
+| Codex (manual) | `~/.codex/config.toml` (`[mcp_servers.ai-monitor]`) | `~/.codex/AGENTS.md` |
+| Goose (manual) | `~/.config/goose/config.yaml` (`extensions.ai-monitor`) | `~/.config/goose/.goosehints` |
+
+JSON files are edited in place as exact text spans (unrelated keys and
+formatting stay byte-identical), with a one-time `<file>.ai-monitor.bak` backup
+(`0600`) and busy-file checks. Symlinks, foreign-owned, group/other-writable,
+oversized, or damaged files are never modified.
+
+## Desktop compatibility
+
+- **COSMIC, KDE Plasma, and Hyprland:** Live palette, light/dark mode, accent,
+  fonts, and corner radius via `maprisma-kit`; GTK header bar follows dark/light
+  mode; single-instance `com.maprisma.AiMonitor` with `--toggle`;
+  `windows.json` Solid / Transparent / Glassy / Follow styles (following
+  Omarchy toggles on Hyprland and `theme_blur` on KDE/COSMIC); `Esc` steps back
+  through overlays before hiding; `1`–`4` switch tabs, `?` opens Help, `F12`
+  saves a PNG screenshot into `~/Pictures/Maprisma AI Monitor`.
+
+## Building from source
+
+Requires Flutter/Dart SDK (3.8+), GTK3 development headers, and `libsqlite3`:
+
+```sh
+# Run pure-Dart core tests (store, MCP server, connect, reports, model)
+(cd packages/maprisma_ai_monitor_core && dart pub get && dart analyze && dart test)
+
+# Run Flutter UI & desktop theme tests
+(cd flutter_app && flutter pub get && flutter analyze && flutter test)
+
+# Build release tarball (dist/maprisma-ai-monitor-<ver>-x86_64.tar.gz)
+tools/build-release.py
+
+# Build AppImage (dist/Maprisma-AI-Monitor-<ver>-x86_64.AppImage)
+packaging/build-appimage.py
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
