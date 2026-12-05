@@ -3,12 +3,12 @@
 //!
 //! Left-click toggles the main window (`maprisma-ai-monitor --toggle`).
 //! Context menu: Open AI Monitor, Quit tray.
-use ai_monitor_bar::i18n::tr;
+use ai_monitor_bar::i18n::{self, tr};
 use ai_monitor_bar::paths::Paths;
 use ai_monitor_bar::programs::{self, Programs};
 use ai_monitor_bar::state::{self, Look, Poller, Status};
 use ai_monitor_bar::{SNI_ID, TRAY_NAME};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{
     Connection,
@@ -45,6 +45,13 @@ impl Item {
             self.children.iter().find_map(|c| c.find(id))
         }
     }
+
+    fn collect_all<'a>(&'a self, out: &mut Vec<&'a Item>) {
+        out.push(self);
+        for child in &self.children {
+            child.collect_all(out);
+        }
+    }
 }
 
 fn menu() -> Item {
@@ -71,6 +78,7 @@ struct State {
     status: Status,
     menu: Item,
     revision: u32,
+    language: &'static str,
 }
 type Shared = Arc<Mutex<State>>;
 
@@ -169,6 +177,14 @@ impl Menu {
         property_names: Vec<String>,
     ) -> Vec<(i32, Props)> {
         let s = self.state.lock().await;
+        if ids.is_empty() {
+            let mut all = Vec::new();
+            s.menu.collect_all(&mut all);
+            return all
+                .into_iter()
+                .map(|i| (i.id, properties(i, &property_names)))
+                .collect();
+        }
         ids.iter()
             .filter_map(|id| s.menu.find(*id).map(|i| (*id, properties(i, &property_names))))
             .collect()
@@ -217,24 +233,41 @@ struct Tray {
     tx: mpsc::UnboundedSender<Action>,
 }
 
-/// Icon search path for prefix / extracted-tarball installs.
-fn icon_theme_path() -> String {
-    let exe = std::env::current_exe().ok();
-    let Some(mut cur) = exe.as_deref().and_then(std::path::Path::parent) else {
+fn has_idle_icon(icons_root: &Path) -> bool {
+    icons_root
+        .join(format!("hicolor/scalable/apps/{}.svg", state::icon(Look::Idle)))
+        .is_file()
+}
+
+/// Icon search path for AppImage (`$APPDIR/usr/share/icons`), prefix installs,
+/// and extracted tarball bundles (`app/bin/` -> `../../share/icons`).
+fn find_icon_theme_path(appdir: Option<&str>, exe: Option<&Path>) -> String {
+    if let Some(dir) = appdir.filter(|d| !d.is_empty()) {
+        let appimage_icons = Path::new(dir).join("usr/share/icons");
+        if has_idle_icon(&appimage_icons) {
+            return appimage_icons.to_string_lossy().into_owned();
+        }
+    }
+    let Some(mut cur) = exe.and_then(Path::parent) else {
         return String::new();
     };
-    for _ in 0..3 {
-        let icons = cur.join("share/icons");
-        if icons
-            .join(format!("hicolor/scalable/apps/{}.svg", state::icon(Look::Idle)))
-            .is_file()
-        {
-            return icons.to_string_lossy().into_owned();
+    for _ in 0..4 {
+        for sub in ["share/icons", "usr/share/icons"] {
+            let icons = cur.join(sub);
+            if has_idle_icon(&icons) {
+                return icons.to_string_lossy().into_owned();
+            }
         }
         let Some(parent) = cur.parent() else { break };
         cur = parent;
     }
     String::new()
+}
+
+fn icon_theme_path() -> String {
+    let appdir = std::env::var("APPDIR").ok();
+    let exe = std::env::current_exe().ok();
+    find_icon_theme_path(appdir.as_deref(), exe.as_deref())
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -299,7 +332,7 @@ impl Tray {
             state::icon(state::look(&s.status)).into(),
             vec![],
             "Maprisma AI Monitor".into(),
-            state::status_lines(&s.status).join("\n"),
+            state::status_lines_escaped(&s.status).join("\n"),
         )
     }
     #[zbus(property)]
@@ -328,6 +361,9 @@ impl Tray {
 
 async fn refresh(state: &Shared, connection: &Connection, status: Status) -> zbus::Result<()> {
     let mut s = state.lock().await;
+    let lang = i18n::current();
+    let lang_changed = s.language != lang;
+    s.language = lang;
     let next_menu = menu();
     if s.menu != next_menu {
         s.menu = next_menu;
@@ -336,7 +372,7 @@ async fn refresh(state: &Shared, connection: &Connection, status: Status) -> zbu
     }
     let before = state::look(&s.status);
     let after = state::look(&status);
-    let changed = s.status != status;
+    let changed = s.status != status || lang_changed;
     s.status = status;
     drop(s);
 
@@ -353,14 +389,16 @@ async fn refresh(state: &Shared, connection: &Connection, status: Status) -> zbu
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::session();
-    ai_monitor_bar::i18n::set_language(&paths.language());
+    i18n::set_language(&paths.language());
     let programs = Programs::session();
     let state = Arc::new(Mutex::new(State {
         status: Status::default(),
         menu: menu(),
         revision: 1,
+        language: i18n::current(),
     }));
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<Status>();
     let connection = zbus::connection::Builder::session()?
         .serve_at("/StatusNotifierItem", Tray { state: state.clone(), tx: tx.clone() })?
         .serve_at("/MenuBar", Menu { state: state.clone(), tx })?
@@ -417,13 +455,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut poller = Poller::new(paths.clone());
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut known = Status::default();
+    let mut reading = false;
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                ai_monitor_bar::i18n::set_language(&paths.language());
-                if poller.due(std::time::Instant::now()) {
-                    known = state::read_status(&programs).await.unwrap_or_default();
+                if poller.prefs_changed() {
+                    i18n::set_language(&paths.language());
+                    refresh(&state, &connection, known.clone()).await?;
                 }
+                if !reading && poller.due(std::time::Instant::now()) {
+                    reading = true;
+                    let progs = programs.clone();
+                    let out = status_tx.clone();
+                    tokio::spawn(async move {
+                        let next = state::read_status(&progs).await.unwrap_or_default();
+                        let _ = out.send(next);
+                    });
+                }
+            }
+            Some(next) = status_rx.recv() => {
+                reading = false;
+                known = next;
                 refresh(&state, &connection, known.clone()).await?;
             }
             Some(action) = rx.recv() => {
@@ -432,7 +484,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Action::Open => programs.open(),
                     Action::Quit => return Ok(()),
                 };
-                programs::spawn_logged(command);
+                if let Some(cmd) = command {
+                    programs::spawn_logged(cmd);
+                }
             }
         }
     }
@@ -444,7 +498,7 @@ mod tests {
 
     #[test]
     fn menu_entries() {
-        ai_monitor_bar::i18n::set_language("en");
+        i18n::set_language("en");
         let m = menu();
         let labels: Vec<&str> = m.children.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["Open AI Monitor", "", "Quit tray"]);
@@ -466,15 +520,37 @@ mod tests {
         assert_eq!(properties(m.find(1).unwrap(), &["label".into()]).len(), 1);
     }
 
+    #[test]
+    fn appimage_icon_theme_path_found() {
+        let root = std::env::temp_dir().join(format!("aim-tray-icon-{}", std::process::id()));
+        let exe = root.join("usr/lib/maprisma-ai-monitor/bin/maprisma-ai-monitor-tray");
+        let icon = root.join(format!(
+            "usr/share/icons/hicolor/scalable/apps/{}.svg",
+            state::icon(Look::Idle)
+        ));
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(&icon, "<svg/>").unwrap();
+
+        let expected = root.join("usr/share/icons").to_string_lossy().into_owned();
+        assert_eq!(find_icon_theme_path(Some(root.to_str().unwrap()), Some(&exe)), expected);
+        assert_eq!(find_icon_theme_path(None, Some(&exe)), expected);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[tokio::test]
-    async fn menu_events() {
+    async fn menu_events_and_group_properties() {
         let state = Arc::new(Mutex::new(State {
             status: Status::default(),
             menu: menu(),
             revision: 1,
+            language: "en",
         }));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let m = Menu { state, tx };
+        // Empty id list returns all items per dbusmenu spec.
+        assert_eq!(m.get_group_properties(vec![], vec![]).await.len(), 4);
         m.event(1, "clicked".into(), owned(0i32), 0).await;
         assert_eq!(rx.try_recv().unwrap(), Action::Open);
         m.event(1, "hovered".into(), owned(0i32), 0).await;

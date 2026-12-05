@@ -26,6 +26,7 @@ class TodayPage extends StatelessWidget {
           children: [
             for (final w in live)
               WorkCard(
+                key: ValueKey('live-${w['id']}'),
                 work: w,
                 i18n: i18n,
                 liveSecondsOverride: liveWorkSeconds(
@@ -41,7 +42,12 @@ class TodayPage extends StatelessWidget {
           title: i18n.tr('finishedToday'),
           emptyText: i18n.tr('noFinishedToday'),
           children: [
-            for (final w in done) WorkCard(work: w, i18n: i18n),
+            for (final w in done)
+              WorkCard(
+                key: ValueKey('done-${w['id']}'),
+                work: w,
+                i18n: i18n,
+              ),
           ],
         );
 

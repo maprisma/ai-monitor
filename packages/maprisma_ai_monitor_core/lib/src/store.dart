@@ -13,6 +13,8 @@ library;
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'agents.dart';
@@ -1539,6 +1541,32 @@ class Store {
     });
   });
 
+  /// Count finished works older than [retentionDays] that [prune] would delete.
+  int countPrunable(int? retentionDays) => _guard((db) {
+    if (retentionDays == null || retentionDays < 1) return 0;
+    final cutoff = _isoUtc(_now() - retentionDays * 86400);
+    final rows = db.select(
+      "SELECT COUNT(*) AS n FROM works WHERE status = 'done' "
+      'AND COALESCE(ended_at, updated_at) < ?',
+      [cutoff],
+    );
+    return (rows.first['n'] as int?) ?? 0;
+  });
+
+  /// True when the last [clearAll], [deleteTopic], or [prune] truncated the WAL cleanly.
+  bool lastWalTruncated = true;
+
+  bool _checkpointTruncate(Database db) {
+    try {
+      final rows = db.select('PRAGMA wal_checkpoint(TRUNCATE)');
+      if (rows.isEmpty) return true;
+      final busy = (rows.first.columnAt(0) as int?) ?? 1;
+      return busy == 0;
+    } on SqliteException {
+      return false;
+    }
+  }
+
   /// Delete finished works older than the configured retention in bounded batches.
   int prune() => _guard((db) {
     final days = retentionDaysForPrune(
@@ -1550,17 +1578,22 @@ class Store {
     final now = _now();
     final cutoff = _isoUtc(now - days * 86400);
     var total = 0;
-    for (var batch = 0; batch < pruneMaxBatches; batch++) {
-      final deleted = _tx(db, (conn) {
-        conn.execute(
-          "DELETE FROM works WHERE id IN (SELECT id FROM works WHERE status = 'done' "
-          'AND COALESCE(ended_at, updated_at) < ? ORDER BY ended_at LIMIT ?)',
-          [cutoff, pruneBatchSize],
-        );
-        return conn.updatedRows < 0 ? 0 : conn.updatedRows;
-      });
-      total += deleted;
-      if (deleted < pruneBatchSize) break;
+    db.execute('PRAGMA secure_delete = ON');
+    try {
+      for (var batch = 0; batch < pruneMaxBatches; batch++) {
+        final deleted = _tx(db, (conn) {
+          conn.execute(
+            "DELETE FROM works WHERE id IN (SELECT id FROM works WHERE status = 'done' "
+            'AND COALESCE(ended_at, updated_at) < ? ORDER BY ended_at LIMIT ?)',
+            [cutoff, pruneBatchSize],
+          );
+          return conn.updatedRows < 0 ? 0 : conn.updatedRows;
+        });
+        total += deleted;
+        if (deleted < pruneBatchSize) break;
+      }
+    } finally {
+      db.execute('PRAGMA secure_delete = OFF');
     }
     _tx(db, (conn) {
       conn.execute(
@@ -1569,6 +1602,9 @@ class Store {
         [_isoUtc(now)],
       );
     });
+    if (total > 0) {
+      lastWalTruncated = _checkpointTruncate(db);
+    }
     return total;
   });
 
@@ -1584,11 +1620,7 @@ class Store {
     } finally {
       db.execute('PRAGMA secure_delete = OFF');
     }
-    try {
-      db.select('PRAGMA wal_checkpoint(TRUNCATE)');
-    } on SqliteException {
-      // Another process may hold a read lock; a later checkpoint will truncate.
-    }
+    lastWalTruncated = _checkpointTruncate(db);
     return deleted;
   });
 
@@ -1635,11 +1667,7 @@ class Store {
           .toList();
       return _deleteWorks(conn, ids);
     });
-    try {
-      db.select('PRAGMA wal_checkpoint(TRUNCATE)');
-    } on SqliteException {
-      // Another process is busy with it; a later checkpoint truncates.
-    }
+    lastWalTruncated = _checkpointTruncate(db);
     return deleted;
   });
 
@@ -1733,4 +1761,104 @@ Store openStore({
   );
   store._fixWalModes();
   return store;
+}
+
+/// Open an existing AI Monitor SQLite database strictly read-only (no `chmod`,
+/// no directory or file creation, no WAL mode change, no migrations, no updates).
+///
+/// Uses `PRAGMA query_only = ON` so WAL databases without a pre-existing `-shm`
+/// file can still be queried safely without mutating the database. Throws
+/// [StoreError] if the folder or database fails safety checks or has
+/// `user_version < schemaVersion`.
+Store openStoreReadOnly({
+  String? dataDir,
+  String? configPath,
+  Map<String, String>? environment,
+  int Function()? clock,
+  String procRoot = '/proc',
+  int? expectedUid,
+  int topicCacheCapacity = defaultTopicCacheCapacity,
+}) {
+  final rawDir = dataDir ?? defaultDataDir(environment: environment);
+  if (rawDir.isEmpty || rawDir.contains('\x00')) {
+    throw StoreError('Refusing the data folder: invalid path.');
+  }
+  final dir = p.normalize(p.absolute(rawDir));
+  final uid = expectedUid ?? fileOwnerUid;
+
+  final dirInfo = fileIdentity(dir, noFollow: true);
+  if (dirInfo == null ||
+      (dirInfo.mode & 0xf000) != 0x4000 ||
+      dirInfo.uid != uid ||
+      (dirInfo.mode & 0x12) != 0) {
+    throw StoreError('Refusing the data folder $dir: unsafe or missing.');
+  }
+
+  final dbPath = p.join(dir, dbFileName);
+  final dbInfo = fileIdentity(dbPath, noFollow: true);
+  if (dbInfo == null || (dbInfo.mode & 0xf000) != 0x8000 || dbInfo.uid != uid) {
+    throw StoreError('Refusing the database $dbPath: unsafe or missing.');
+  }
+  for (final suffix in const ['-wal', '-shm']) {
+    final sidePath = '$dbPath$suffix';
+    final sideInfo = fileIdentity(sidePath, noFollow: true);
+    if (sideInfo != null &&
+        ((sideInfo.mode & 0xf000) != 0x8000 || sideInfo.uid != uid)) {
+      throw StoreError('Refusing the database file $sidePath: unsafe.');
+    }
+  }
+
+  final topicCache = TopicKeyCache(capacity: topicCacheCapacity);
+  Database? db;
+  try {
+    // Open readWrite + immediate PRAGMA query_only=ON so SQLite can read WAL
+    // databases even if -shm is absent, while strictly rejecting all writes.
+    db = sqlite3.open(dbPath, mode: OpenMode.readWrite);
+    db.execute('PRAGMA query_only = ON');
+    db.execute('PRAGMA busy_timeout = 1000');
+    db.createFunction(
+      functionName: 'aim_topic_key',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => topicCache.exact(args[0]),
+    );
+    db.createFunction(
+      functionName: 'aim_topic_loose',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => topicCache.loose(args[0]),
+    );
+    final ver = _userVersion(db);
+    if (ver < schemaVersion) {
+      throw StoreError('The work log database schema ($ver) is not initialized yet.');
+    }
+  } on StoreError {
+    db?.dispose();
+    rethrow;
+  } on SqliteException catch (e) {
+    db?.dispose();
+    final lower = e.message.toLowerCase();
+    if (lower.contains('locked') ||
+        lower.contains('busy') ||
+        e.extendedResultCode == 5 ||
+        e.extendedResultCode == 6) {
+      throw StoreError('The work log is busy right now; please try again.');
+    }
+    throw StoreError('The work log database is damaged or not a database.');
+  } on Object {
+    db?.dispose();
+    rethrow;
+  }
+
+  return Store._(
+    db,
+    dir,
+    dbPath,
+    topicCache: topicCache,
+    configPath: configPath,
+    environment: environment,
+    clock: clock,
+    procRoot: procRoot,
+    expectedUid: expectedUid,
+  );
 }

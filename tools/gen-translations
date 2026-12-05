@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate flutter_app/lib/translations_generated.dart from the 8-language
 AI Monitor string catalog in ~/Projects/omarchy-plugin-i18n/strings/aim/*.py
-plus app-specific desktop overrides (including Known Low #2 opt-in wording).
+plus app-specific desktop overrides (complete opt-in consent wording, retention
+confirmation, named undo, and banned-phrase validation).
 
 Usage:
     tools/gen-translations
@@ -9,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import re
 import runpy
 from pathlib import Path
 
@@ -17,8 +19,15 @@ SRC_DIR = Path.home() / "Projects" / "omarchy-plugin-i18n" / "strings" / "aim"
 OUT_FILE = ROOT / "flutter_app" / "lib" / "translations_generated.dart"
 LANGS = ("en", "de", "fr", "es", "it", "pt", "nl", "pl")
 
-# App-specific strings and Known Low #2 updated opt-in hint across all 8 languages.
-# No banned locality promises ("stays on this PC", "local only", "offline", "private").
+BANNED_LOCALITY_RE = re.compile(
+    r"\b("
+    r"stays on this pc|local only|never leaves|offline only|"
+    r"bleibt auf diesem pc|nur lokal|verlässt nie"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# App-specific strings and complete opt-in consent wording across all 8 languages.
 APP_OVERRIDES: dict[str, dict[str, str]] = {
     "en": {
         "appTitle": "AI Monitor",
@@ -42,14 +51,24 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Reported cost",
         "dailyActivity": "Daily activity",
         "days90": "90 days",
+        "undoNamed": "Undo ({0})",
+        "retentionConfirmBtn": "Delete older tasks",
         "readHistoryHint": (
-            "When on, every connected assistant can read the titles, summaries, "
-            "descriptions, highlights, costs, and payment types of all tasks, also "
-            "those of other assistants, and may send them to its provider (for example "
-            "an online AI service). Off: assistants can only write their own notes. "
-            "Switched on, it counts at once for new tool lists and read requests "
-            "(assistants that cache their tool list see the new tools after a restart); "
-            "switched off, reading is refused at once."
+            "When on, every connected assistant can read all fields of every task — "
+            "titles, topics, descriptions, summaries, highlights, tags, agent, model, "
+            "and client names, language, start/end times and duration, token counts, "
+            "cost, payment type, and plan name — including tasks of other assistants, "
+            "and may send them to its provider (for example an online AI service). "
+            "Off: assistants can only write their own notes. Switched on, it counts "
+            "at once for new tool lists and read requests (assistants that cache their "
+            "tool list see the new tools after a restart); switched off, reading is "
+            "refused at once."
+        ),
+        "readHistoryConfirmHint": (
+            "Allow every connected assistant to read everything listed above "
+            "(titles, topics, descriptions, summaries, highlights, tags, agent/model/client, "
+            "language, times, duration, token counts, cost, payment type, and plan name) "
+            "and send it to its provider?"
         ),
     },
     "de": {
@@ -74,13 +93,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Gemeldete Kosten",
         "dailyActivity": "Tägliche Aktivität",
         "days90": "90 Tage",
+        "undoNamed": "Rückgängig ({0})",
+        "retentionConfirmBtn": "Ältere Aufgaben löschen",
         "readHistoryHint": (
-            "Wenn eingeschaltet, kann jeder verbundene Assistent Titel, Zusammenfassungen, "
-            "Beschreibungen, Highlights, Kosten und Bezahlarten aller Aufgaben lesen – auch "
-            "die anderer Assistenten – und sie an seinen Anbieter senden. Aus: Assistenten "
-            "dürfen nur eigene Einträge schreiben. Eingeschaltet gilt es sofort für neue "
-            "Tool-Listen und Leseanfragen (Assistenten mit zwischengespeicherter Liste "
-            "sehen neue Tools nach einem Neustart); ausgeschaltet wird Lesen sofort abgelehnt."
+            "Wenn eingeschaltet, kann jeder verbundene Assistent alle Felder jeder Aufgabe "
+            "lesen – Titel, Thema, Beschreibungen, Zusammenfassungen, Highlights, Tags, "
+            "Agent-, Modell- und Client-Namen, Sprache, Start-/Endzeiten und Dauer, "
+            "Token-Zahlen, Kosten, Bezahlart und Tarifname – auch die anderer Assistenten, "
+            "und sie an seinen Anbieter senden. Aus: Assistenten dürfen nur eigene Einträge "
+            "schreiben. Eingeschaltet gilt es sofort für neue Tool-Listen und Leseanfragen "
+            "(Assistenten mit zwischengespeicherter Liste sehen neue Tools nach einem Neustart); "
+            "ausgeschaltet wird Lesen sofort abgelehnt."
+        ),
+        "readHistoryConfirmHint": (
+            "Allen verbundenen Assistenten erlauben, alles oben Genannte zu lesen "
+            "(Titel, Thema, Beschreibungen, Zusammenfassungen, Highlights, Tags, "
+            "Agent/Modell/Client, Sprache, Zeiten, Dauer, Token-Zahlen, Kosten, "
+            "Bezahlart und Tarifname) und an ihren Anbieter zu senden?"
         ),
     },
     "fr": {
@@ -105,13 +134,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Coût déclaré",
         "dailyActivity": "Activité quotidienne",
         "days90": "90 jours",
+        "undoNamed": "Annuler ({0})",
+        "retentionConfirmBtn": "Supprimer les anciennes tâches",
         "readHistoryHint": (
-            "Activé, chaque assistant connecté peut lire les titres, résumés, descriptions, "
-            "points forts, coûts et types de paiement de toutes les tâches, y compris celles "
-            "des autres assistants, et les envoyer à son fournisseur. Désactivé : écriture "
-            "seule. Activé, cela prend effet immédiatement pour les nouvelles listes d’outils "
-            "et requêtes de lecture (les assistants qui mettent en cache leur liste voient les "
-            "nouveaux outils au redémarrage) ; désactivé, la lecture est refusée immédiatement."
+            "Activé, chaque assistant connecté peut lire tous les champs de chaque tâche : "
+            "titres, sujets, descriptions, résumés, points forts, étiquettes, noms d’agent, "
+            "de modèle et de client, langue, horaires et durée, nombres de jetons, coût, "
+            "type de paiement et nom de l’offre, y compris les tâches d’autres assistants, "
+            "et les envoyer à son fournisseur. Désactivé : écriture seule. Activé, cela prend "
+            "effet immédiatement pour les nouvelles listes d’outils et requêtes de lecture "
+            "(les assistants qui mettent en cache leur liste voient les nouveaux outils au "
+            "redémarrage) ; désactivé, la lecture est refusée immédiatement."
+        ),
+        "readHistoryConfirmHint": (
+            "Autoriser chaque assistant connecté à lire tout ce qui précède "
+            "(titres, sujets, descriptions, résumés, points forts, étiquettes, "
+            "agent/modèle/client, langue, horaires, durée, jetons, coût, type de paiement "
+            "et nom de l’offre) et à l’envoyer à son fournisseur ?"
         ),
     },
     "es": {
@@ -136,13 +175,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Coste indicado",
         "dailyActivity": "Actividad diaria",
         "days90": "90 días",
+        "undoNamed": "Deshacer ({0})",
+        "retentionConfirmBtn": "Eliminar tareas antiguas",
         "readHistoryHint": (
-            "Activado, cada asistente conectado puede leer títulos, resúmenes, descripciones, "
-            "puntos clave, costes y tipos de pago de todas las tareas, incluso las de otros "
-            "asistentes, y enviarlos a su proveedor. Desactivado: solo escritura. Al activarlo, "
-            "aplica de inmediato a las nuevas listas de herramientas y solicitudes de lectura "
-            "(los asistentes con lista en caché verán las herramientas al reiniciar); al "
+            "Activado, cada asistente conectado puede leer todos los campos de cada tarea: "
+            "títulos, temas, descripciones, resúmenes, puntos clave, etiquetas, nombres de "
+            "agente, modelo y cliente, idioma, horarios y duración, recuento de tokens, coste, "
+            "tipo de pago y nombre del plan, incluidas las tareas de otros asistentes, y "
+            "enviarlos a su proveedor. Desactivado: solo escritura. Al activarlo, aplica de "
+            "inmediato a las nuevas listas de herramientas y solicitudes de lectura (los "
+            "asistentes con lista en caché verán las herramientas al reiniciar); al "
             "desactivarlo, la lectura se rechaza al instante."
+        ),
+        "readHistoryConfirmHint": (
+            "¿Permitir que cada asistente conectado lea todo lo anterior "
+            "(títulos, temas, descripciones, resúmenes, puntos clave, etiquetas, "
+            "agente/modelo/cliente, idioma, horarios, duración, tokens, coste, tipo de pago "
+            "y nombre del plan) y lo envíe a su proveedor?"
         ),
     },
     "it": {
@@ -167,13 +216,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Costo indicato",
         "dailyActivity": "Attività giornaliera",
         "days90": "90 giorni",
+        "undoNamed": "Annulla ({0})",
+        "retentionConfirmBtn": "Elimina attività più vecchie",
         "readHistoryHint": (
-            "Se attivo, ogni assistente connesso può leggere titoli, riepiloghi, descrizioni, "
-            "punti chiave, costi e tipi di pagamento di tutte le attività, anche di altri "
-            "assistenti, e inviarli al proprio fornitore. Disattivo: solo scrittura. Attivandolo, "
-            "vale subito per i nuovi elenchi di strumenti e le richieste di lettura (chi memorizza "
-            "l’elenco nella cache vede i nuovi strumenti al riavvio); disattivandolo, la lettura "
-            "è rifiutata subito."
+            "Se attivo, ogni assistente connesso può leggere tutti i campi di ogni attività: "
+            "titoli, argomenti, descrizioni, riepiloghi, punti chiave, tag, nomi di agente, "
+            "modello e client, lingua, orari e durata, conteggio token, costo, tipo di "
+            "pagamento e nome del piano, anche di altri assistenti, e inviarli al proprio "
+            "fornitore. Disattivo: solo scrittura. Attivandolo, vale subito per i nuovi "
+            "elenchi di strumenti e le richieste di lettura (chi memorizza l’elenco nella "
+            "cache vede i nuovi strumenti al riavvio); disattivandolo, la lettura è rifiutata "
+            "subito."
+        ),
+        "readHistoryConfirmHint": (
+            "Consentire a ogni assistente connesso di leggere tutto quanto sopra "
+            "(titoli, argomenti, descrizioni, riepiloghi, punti chiave, tag, "
+            "agente/modello/client, lingua, orari, durata, token, costo, tipo di pagamento "
+            "e nome del piano) e inviarlo al proprio fornitore?"
         ),
     },
     "pt": {
@@ -198,13 +257,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Custo reportado",
         "dailyActivity": "Atividade diária",
         "days90": "90 dias",
+        "undoNamed": "Anular ({0})",
+        "retentionConfirmBtn": "Apagar tarefas antigas",
         "readHistoryHint": (
-            "Ativado, cada assistente ligado pode ler títulos, resumos, descrições, destaques, "
-            "custos e tipos de pagamento de todas as tarefas, incluindo as de outros assistentes, "
-            "e enviá-los ao seu fornecedor. Desativado: apenas escrita. Ao ativar, entra em vigor "
-            "de imediato para novas listas de ferramentas e pedidos de leitura (assistentes com "
-            "lista em cache veem as novas ferramentas ao reiniciar); ao desativar, a leitura é "
-            "recusada de imediato."
+            "Ativado, cada assistente ligado pode ler todos os campos de cada tarefa: "
+            "títulos, temas, descrições, resumos, destaques, etiquetas, nomes de agente, "
+            "modelo e cliente, idioma, horários e duração, contagem de tokens, custo, tipo "
+            "de pagamento e nome do plano, incluindo tarefas de outros assistentes, e "
+            "enviá-los ao seu fornecedor. Desativado: apenas escrita. Ao ativar, entra em "
+            "vigor de imediato para novas listas de ferramentas e pedidos de leitura "
+            "(assistentes com lista em cache veem as novas ferramentas ao reiniciar); ao "
+            "desativar, a leitura é recusada de imediato."
+        ),
+        "readHistoryConfirmHint": (
+            "Permitir que cada assistente ligado leia tudo o que está acima "
+            "(títulos, temas, descrições, resumos, destaques, etiquetas, agente/modelo/cliente, "
+            "idioma, horários, duração, tokens, custo, tipo de pagamento e nome do plano) e "
+            "envie para o seu fornecedor?"
         ),
     },
     "nl": {
@@ -229,13 +298,23 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Gemelde kosten",
         "dailyActivity": "Dagelijkse activiteit",
         "days90": "90 dagen",
+        "undoNamed": "Ongedaan maken ({0})",
+        "retentionConfirmBtn": "Oudere taken verwijderen",
         "readHistoryHint": (
-            "Ingeschakeld kan elke verbonden assistent titels, samenvattingen, beschrijvingen, "
-            "hoogtepunten, kosten en betaalwijzen van alle taken lezen, ook van andere "
-            "assistenten, en deze naar zijn aanbieder sturen. Uit: alleen schrijven. Ingeschakeld "
-            "geldt het direct voor nieuwe toollijsten en leesverzoeken (assistenten die hun "
-            "toollijst cachen zien nieuwe tools na een herstart); uitgeschakeld wordt lezen "
-            "meteen geweigerd."
+            "Ingeschakeld kan elke verbonden assistent alle velden van elke taak lezen: "
+            "titels, onderwerpen, beschrijvingen, samenvattingen, hoogtepunten, tags, "
+            "agent-, model- en clientnamen, taal, tijdstippen en duur, aantallen tokens, "
+            "kosten, betaalwijze en abonnementsnaam, ook van andere assistenten, en deze "
+            "naar zijn aanbieder sturen. Uit: alleen schrijven. Ingeschakeld geldt het "
+            "direct voor nieuwe toollijsten en leesverzoeken (assistenten die hun toollijst "
+            "cachen zien nieuwe tools na een herstart); uitgeschakeld wordt lezen meteen "
+            "geweigerd."
+        ),
+        "readHistoryConfirmHint": (
+            "Elke verbonden assistent toestaan alles hierboven te lezen "
+            "(titels, onderwerpen, beschrijvingen, samenvattingen, hoogtepunten, tags, "
+            "agent/model/client, taal, tijdstippen, duur, tokens, kosten, betaalwijze en "
+            "abonnementsnaam) en naar zijn aanbieder te sturen?"
         ),
     },
     "pl": {
@@ -260,13 +339,76 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "kpiCost": "Zgłoszony koszt",
         "dailyActivity": "Aktywność dzienna",
         "days90": "90 dni",
+        "undoNamed": "Cofnij ({0})",
+        "retentionConfirmBtn": "Usuń starsze zadania",
         "readHistoryHint": (
-            "Po włączeniu każdy połączony asystent może czytać tytuły, podsumowania, opisy, "
-            "najważniejsze punkty, koszty i typy płatności wszystkich zadań, także innych "
-            "asystentów, i wysyłać je do swojego dostawcy. Wyłączone: tylko zapis. Po włączeniu "
-            "działa od razu dla nowych list narzędzi i żądań odczytu (asystenci buforujący listę "
-            "narzędzi zobaczą nowe narzędzia po restarcie); po wyłączeniu odczyt jest od razu odrzucany."
+            "Po włączeniu każdy połączony asystent może czytać wszystkie pola każdego "
+            "zadania: tytuły, tematy, opisy, podsumowania, najważniejsze punkty, tagi, "
+            "nazwy agenta, modelu i klienta, język, godziny i czas trwania, liczbę tokenów, "
+            "koszt, typ płatności i nazwę planu, także zadań innych asystentów, i wysyłać "
+            "je do swojego dostawcy. Wyłączone: tylko zapis. Po włączeniu działa od razu "
+            "dla nowych list narzędzi i żądań odczytu (asystenci buforujący listę narzędzi "
+            "zobaczą nowe narzędzia po restarcie); po wyłączeniu odczyt jest od razu "
+            "odrzucany."
         ),
+        "readHistoryConfirmHint": (
+            "Zezwolić każdemu połączonemu asystentowi na odczyt wszystkiego powyżej "
+            "(tytuły, tematy, opisy, podsumowania, najważniejsze punkty, tagi, "
+            "agent/model/klient, język, godziny, czas trwania, tokeny, koszt, typ płatności "
+            "i nazwa planu) oraz wysłanie tego do jego dostawcy?"
+        ),
+    },
+}
+
+APP_PLURAL_OVERRIDES: dict[str, dict[str, list[str]]] = {
+    "en": {
+        "retentionConfirmN": [
+            "Shortening this deletes 1 older finished task permanently.",
+            "Shortening this deletes {0} older finished tasks permanently.",
+        ],
+    },
+    "de": {
+        "retentionConfirmN": [
+            "Durch Verkürzen wird 1 ältere erledigte Aufgabe dauerhaft gelöscht.",
+            "Durch Verkürzen werden {0} ältere erledigte Aufgaben dauerhaft gelöscht.",
+        ],
+    },
+    "fr": {
+        "retentionConfirmN": [
+            "Raccourcir cette durée supprime définitivement 1 ancienne tâche terminée.",
+            "Raccourcir cette durée supprime définitivement {0} anciennes tâches terminées.",
+        ],
+    },
+    "es": {
+        "retentionConfirmN": [
+            "Acortar este plazo elimina definitivamente 1 tarea terminada antigua.",
+            "Acortar este plazo elimina definitivamente {0} tareas terminadas antiguas.",
+        ],
+    },
+    "it": {
+        "retentionConfirmN": [
+            "Ridurre questo periodo elimina definitivamente 1 attività conclusa più vecchia.",
+            "Ridurre questo periodo elimina definitivamente {0} attività concluse più vecchie.",
+        ],
+    },
+    "pt": {
+        "retentionConfirmN": [
+            "Encurtar este prazo apaga definitivamente 1 tarefa concluída antiga.",
+            "Encurtar este prazo apaga definitivamente {0} tarefas concluídas antigas.",
+        ],
+    },
+    "nl": {
+        "retentionConfirmN": [
+            "Verkorten verwijdert 1 oudere afgeronde taak definitief.",
+            "Verkorten verwijdert {0} oudere afgeronde taken definitief.",
+        ],
+    },
+    "pl": {
+        "retentionConfirmN": [
+            "Skrócenie tego okresu trwale usunie 1 starsze ukończone zadanie.",
+            "Skrócenie tego okresu trwale usunie {0} starsze ukończone zadania.",
+            "Skrócenie tego okresu trwale usunie {0} starszych ukończonych zadań.",
+        ],
     },
 }
 
@@ -292,6 +434,14 @@ def main() -> None:
             else:
                 s_map[k] = str(v)
         s_map.update(APP_OVERRIDES[lang])
+        p_map.update(APP_PLURAL_OVERRIDES[lang])
+        for k, val in s_map.items():
+            if BANNED_LOCALITY_RE.search(val):
+                raise SystemExit(f"Banned locality promise in {lang}.{k}: {val}")
+        for k, forms in p_map.items():
+            for form in forms:
+                if BANNED_LOCALITY_RE.search(form):
+                    raise SystemExit(f"Banned locality promise in {lang}.{k}: {form}")
         singles[lang] = s_map
         plurals[lang] = p_map
 

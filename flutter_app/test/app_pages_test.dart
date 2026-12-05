@@ -119,9 +119,9 @@ void main() {
     await tester.tap(find.text('Connect'));
     await tester.pumpAndSettle();
     expect(state.agentById('claude')!['connected'], isTrue);
-    expect(find.text('Undo'), findsOneWidget);
+    expect(find.text('Undo (Claude Code)'), findsOneWidget);
 
-    await tester.tap(find.text('Undo'));
+    await tester.tap(find.text('Undo (Claude Code)'));
     await tester.pumpAndSettle();
     expect(state.agentById('claude')!['connected'], isFalse);
   });

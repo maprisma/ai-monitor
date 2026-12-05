@@ -45,7 +45,9 @@ fn watch() -> Subscription<Message> {
                 let mut poller = Poller::new(paths.clone());
                 let mut known = Status::default();
                 loop {
-                    ai_monitor_bar::i18n::set_language(&paths.language());
+                    if poller.prefs_changed() {
+                        ai_monitor_bar::i18n::set_language(&paths.language());
+                    }
                     if poller.due(std::time::Instant::now()) {
                         known = state::read_status(&programs).await.unwrap_or_default();
                     }
@@ -87,7 +89,11 @@ impl cosmic::Application for Applet {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Toggle => programs::spawn_logged(Programs::session().toggle()),
+            Message::Toggle => {
+                if let Some(cmd) = Programs::session().toggle() {
+                    programs::spawn_logged(cmd);
+                }
+            }
             Message::Status(status) => self.status = status,
         }
         Task::none()

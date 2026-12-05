@@ -93,9 +93,10 @@ bundled stdio MCP server (`maprisma-ai-monitor-mcp`, or
 
 ### Agent settings files touched by Connect / Disconnect / Undo
 
-Agent files are inspected **only while the window is open** (never while hidden
-or minimized) and are modified **only** when you click Connect, Disconnect, or
-Undo for that single agent:
+Agent files are inspected **only while the window is active** (never while
+hidden) and are modified **only** when you click Connect, Disconnect, or Undo
+for that single agent (close and restart Claude Code or other running agents
+after connecting so they pick up the new MCP server cleanly):
 
 | Agent | MCP entry (`ai-monitor`) | Rule block (`<!-- ai-monitor:start -->` … `<!-- ai-monitor:end -->`) |
 | --- | --- | --- |
@@ -110,8 +111,41 @@ Undo for that single agent:
 
 JSON files are edited in place as exact text spans (unrelated keys and
 formatting stay byte-identical), with a one-time `<file>.ai-monitor.bak` backup
-(`0600`) and busy-file checks. Symlinks, foreign-owned, group/other-writable,
+(`0600`, which you can delete at any time if you later rotate keys in that
+file) and busy-file checks. Symlinks, foreign-owned, group/other-writable,
 oversized, or damaged files are never modified.
+
+## Installing
+
+### Release archive (recommended — includes COSMIC applet & KDE/Hyprland tray)
+
+```sh
+sha256sum -c maprisma-ai-monitor-*-x86_64.tar.gz.sha256
+tar -xzf maprisma-ai-monitor-*-x86_64.tar.gz
+cd maprisma-ai-monitor-*
+./install.sh
+```
+
+`install.sh` installs into `~/.local/opt/maprisma-ai-monitor`, links the
+binaries into `~/.local/bin`, writes desktop entries with absolute paths into
+`~/.local/share/applications`, installs the KDE/Hyprland tray autostart entry
+into `~/.config/autostart`, and installs the icons into
+`~/.local/share/icons/hicolor`. Run `./uninstall.sh` to remove them (your work
+log and settings are kept).
+
+### Portable AppImage
+
+```sh
+sha256sum -c Maprisma-AI-Monitor-*-x86_64.AppImage.sha256
+chmod +x Maprisma-AI-Monitor-*-x86_64.AppImage
+./Maprisma-AI-Monitor-*-x86_64.AppImage
+```
+
+To also run the KDE/Hyprland system-tray icon directly from the AppImage:
+
+```sh
+./Maprisma-AI-Monitor-*-x86_64.AppImage tray
+```
 
 ## Desktop compatibility
 

@@ -660,7 +660,7 @@ Map<String, Object?> barStatusSnapshot({
       return const <String, Object?>{'ok': false};
     }
 
-    final store = openStore(
+    final store = openStoreReadOnly(
       dataDir: dir,
       configPath: configPath,
       environment: environment,

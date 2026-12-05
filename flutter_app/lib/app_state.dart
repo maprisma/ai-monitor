@@ -69,6 +69,9 @@ class AppState extends ChangeNotifier {
   // Inline confirm prompts (cleared centrally on navigation/external updates — Known Low #4)
   bool confirmClearAll = false;
   bool confirmReadHistory = false;
+  bool confirmRetention = false;
+  int? pendingRetentionDays;
+  int pendingRetentionPruneCount = 0;
   String? confirmDeleteTopicHex;
 
   // Window visibility (agents are NEVER scanned while hidden/inactive)
@@ -123,6 +126,10 @@ class AppState extends ChangeNotifier {
   bool mapMessageError = false;
   String? mapWarning;
   bool undoAvailable = false;
+  String? undoTargetAgent;
+  String? undoTargetLabel;
+  String? undoTargetAction;
+  String? undoTargetAt;
   String? billingMessage;
   bool billingError = false;
   String? exportMessage;
@@ -170,20 +177,7 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    try {
-      _store = openStore(
-        dataDir: _dataDir,
-        configPath: _configPath,
-        environment: _environment,
-        clock: _clock,
-      );
-      storeError = null;
-      _store!.autoCloseOrphans();
-      _lastOrphanCheck = DateTime.now();
-      _store!.prune();
-    } on StoreError catch (e) {
-      storeError = e.message;
-    }
+    _tryOpenStore(runStartupMaintenance: true);
 
     _reloadWorkData(forcePageRefresh: true);
     _reloadSettingsAndTopics();
@@ -199,6 +193,35 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _tryOpenStore({bool runStartupMaintenance = false}) {
+    if (_store != null) return;
+    try {
+      _store = openStore(
+        dataDir: _dataDir,
+        configPath: _configPath,
+        environment: _environment,
+        clock: _clock,
+      );
+      storeError = null;
+    } on StoreError catch (e) {
+      storeError = e.message;
+      return;
+    }
+    if (runStartupMaintenance) {
+      try {
+        _store!.autoCloseOrphans();
+        _lastOrphanCheck = DateTime.now();
+      } on StoreError {
+        // Non-fatal: store is open; retry on next orphan check.
+      }
+      try {
+        _store!.prune();
+      } on StoreError {
+        // Non-fatal: store is open.
+      }
+    }
+  }
+
   @override
   void dispose() {
     _pollTimer?.cancel();
@@ -212,6 +235,9 @@ class AppState extends ChangeNotifier {
   void clearConfirmPrompts() {
     confirmClearAll = false;
     confirmReadHistory = false;
+    confirmRetention = false;
+    pendingRetentionDays = null;
+    pendingRetentionPruneCount = 0;
     confirmDeleteTopicHex = null;
   }
 
@@ -344,6 +370,11 @@ class AppState extends ChangeNotifier {
     if (!_windowActive) return;
     final now = DateTime.now();
 
+    if (_store == null) {
+      _tryOpenStore(runStartupMaintenance: true);
+      if (_store != null) forceReload = true;
+    }
+
     if (_store != null &&
         liveWorks.isNotEmpty &&
         (_lastOrphanCheck == null ||
@@ -356,13 +387,18 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    var agentsRefreshed = false;
     if (_lastAgentsDetect == null ||
         now.difference(_lastAgentsDetect!) >= const Duration(seconds: 60)) {
       refreshAgents(force: false);
+      agentsRefreshed = true;
     }
 
     final stamp = _computeFileStamp();
-    if (!forceReload && stamp == _lastFileStamp) return;
+    if (!forceReload && stamp == _lastFileStamp) {
+      if (agentsRefreshed) notifyListeners();
+      return;
+    }
     _lastFileStamp = stamp;
 
     final prevSig = _lastSignature;
@@ -433,6 +469,10 @@ class AppState extends ChangeNotifier {
         muted: mutedSet.contains(key),
       );
     }).toList();
+    if (confirmDeleteTopicHex != null &&
+        !topics.any((t) => t.id == confirmDeleteTopicHex && t.works > 0)) {
+      confirmDeleteTopicHex = null;
+    }
   }
 
   void _reloadHistory() {
@@ -508,6 +548,36 @@ class AppState extends ChangeNotifier {
 
   void setRetention(int? days) {
     clearConfirmPrompts();
+    if (days == retentionDays) {
+      notifyListeners();
+      return;
+    }
+    var wouldDelete = 0;
+    if (days != null && _store != null) {
+      try {
+        wouldDelete = _store!.countPrunable(days);
+      } on StoreError {
+        wouldDelete = 0;
+      }
+    }
+    if (wouldDelete > 0) {
+      confirmRetention = true;
+      pendingRetentionDays = days;
+      pendingRetentionPruneCount = wouldDelete;
+      notifyListeners();
+      return;
+    }
+    _applyRetention(days);
+  }
+
+  void confirmSetRetention() {
+    if (!confirmRetention) return;
+    final days = pendingRetentionDays;
+    clearConfirmPrompts();
+    _applyRetention(days);
+  }
+
+  void _applyRetention(int? days) {
     try {
       writeRetentionDays(days, configPath: _configPath, environment: _environment);
       final pruned = _store?.prune() ?? 0;
@@ -523,6 +593,9 @@ class AppState extends ChangeNotifier {
     } on StoreError catch (e) {
       settingsError = true;
       settingsMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
     }
     notifyListeners();
   }
@@ -560,6 +633,9 @@ class AppState extends ChangeNotifier {
     } on SettingsError catch (e) {
       settingsError = true;
       settingsMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
     }
     notifyListeners();
   }
@@ -586,6 +662,9 @@ class AppState extends ChangeNotifier {
     } on SettingsError catch (e) {
       topicError = true;
       topicMessage = e.message;
+    } on Object catch (e) {
+      topicError = true;
+      topicMessage = e.toString();
     }
     notifyListeners();
   }
@@ -611,6 +690,9 @@ class AppState extends ChangeNotifier {
     } on StoreError catch (e) {
       topicError = true;
       topicMessage = e.message;
+    } on Object catch (e) {
+      topicError = true;
+      topicMessage = e.toString();
     }
     notifyListeners();
   }
@@ -635,8 +717,32 @@ class AppState extends ChangeNotifier {
     } on StoreError catch (e) {
       settingsError = true;
       settingsMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
     }
     notifyListeners();
+  }
+
+  void _recordUndoFrom(Map<String, Object?> res) {
+    final undo = res['undo'];
+    if (undo is Map) {
+      undoAvailable = true;
+      undoTargetAgent = undo['agent']?.toString();
+      undoTargetLabel = undo['label']?.toString();
+      undoTargetAction = undo['action']?.toString();
+      undoTargetAt = undo['at']?.toString();
+    } else {
+      _clearUndoTarget();
+    }
+  }
+
+  void _clearUndoTarget() {
+    undoAvailable = false;
+    undoTargetAgent = null;
+    undoTargetLabel = null;
+    undoTargetAction = null;
+    undoTargetAt = null;
   }
 
   void connect(String agentId) {
@@ -651,7 +757,7 @@ class AppState extends ChangeNotifier {
       final label = (res['label'] ?? agentId).toString();
       mapMessage = i18n.tr('msgConnected', [label]);
       mapMessageError = false;
-      undoAvailable = true;
+      _recordUndoFrom(res);
       refreshAgents(force: true);
     } on ConnectError catch (e) {
       mapMessage = i18n.tr('msgNotPossible', [e.message]);
@@ -673,7 +779,7 @@ class AppState extends ChangeNotifier {
       mapMessage = i18n.tr('msgDisconnected', [label]);
       mapMessageError = false;
       mapWarning = res['warning'] as String?;
-      undoAvailable = true;
+      _recordUndoFrom(res);
       refreshAgents(force: true);
     } on ConnectError catch (e) {
       mapMessage = i18n.tr('msgNotPossible', [e.message]);
@@ -686,6 +792,9 @@ class AppState extends ChangeNotifier {
     mapWarning = null;
     try {
       final res = undoAgentChange(
+        expectAgent: undoTargetAgent,
+        expectAction: undoTargetAction,
+        expectAt: undoTargetAt,
         home: _home,
         environment: _environment,
         serverCommandOverride: _serverCommandOverride,
@@ -693,18 +802,19 @@ class AppState extends ChangeNotifier {
       if (res == null) {
         mapMessage = i18n.tr('msgNothingToUndo');
         mapMessageError = false;
-        undoAvailable = false;
+        _clearUndoTarget();
       } else {
         final label = (res['label'] ?? res['id'] ?? '').toString();
         mapMessage = i18n.tr('msgUndone', [label]);
         mapMessageError = false;
         mapWarning = res['warning'] as String?;
-        undoAvailable = false;
+        _clearUndoTarget();
         refreshAgents(force: true);
       }
     } on ConnectError catch (e) {
       mapMessage = i18n.tr('msgNotPossible', [e.message]);
       mapMessageError = true;
+      _clearUndoTarget();
     }
     notifyListeners();
   }
@@ -723,6 +833,9 @@ class AppState extends ChangeNotifier {
       billingError = false;
     } on SettingsError catch (e) {
       billingMessage = e.message;
+      billingError = true;
+    } on Object catch (e) {
+      billingMessage = e.toString();
       billingError = true;
     }
     notifyListeners();
@@ -795,6 +908,9 @@ class AppState extends ChangeNotifier {
       exportError = false;
     } on ReportError catch (e) {
       exportMessage = i18n.tr('saveFailed', [e.message]);
+      exportError = true;
+    } on Object catch (e) {
+      exportMessage = i18n.tr('saveFailed', [e.toString()]);
       exportError = true;
     }
     notifyListeners();

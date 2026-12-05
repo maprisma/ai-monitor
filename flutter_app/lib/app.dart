@@ -127,8 +127,9 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    final active = state == AppLifecycleState.resumed ||
-        state == AppLifecycleState.inactive;
+    // Only scan agent configs while the window is actively focused (resumed),
+    // not when minimized/unfocused or hidden on Wayland.
+    final active = state == AppLifecycleState.resumed;
     widget.state.setWindowActive(active);
     if (!active) {
       _sizeKeeper?.flush();

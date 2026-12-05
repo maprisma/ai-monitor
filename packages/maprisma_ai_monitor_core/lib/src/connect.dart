@@ -281,8 +281,19 @@ List<String> resolveServerCommand({
   String? executableOverride,
 }) {
   final env = environment ?? Platform.environment;
+  final exe = executableOverride ?? Platform.resolvedExecutable;
+  final exeNorm = p.normalize(p.absolute(exe));
+  final exeDir = p.dirname(exeNorm);
+
   final appImage = env['APPIMAGE'] ?? '';
-  if (appImage.isNotEmpty && p.isAbsolute(appImage) && !_isEphemeralMountPath(appImage)) {
+  final appDir = env['APPDIR'] ?? '';
+  if (appImage.isNotEmpty &&
+      p.isAbsolute(appImage) &&
+      !_isEphemeralMountPath(appImage) &&
+      appDir.isNotEmpty &&
+      p.isAbsolute(appDir) &&
+      p.isWithin(p.normalize(appDir), exeNorm) &&
+      p.basename(appImage).toLowerCase().contains('ai-monitor')) {
     final abs = p.normalize(appImage);
     final info = fileIdentity(abs, noFollow: false);
     if (info != null &&
@@ -293,8 +304,6 @@ List<String> resolveServerCommand({
     }
   }
 
-  final exe = executableOverride ?? Platform.resolvedExecutable;
-  final exeDir = p.dirname(p.normalize(p.absolute(exe)));
   for (final candidate in <String>[
     p.join(exeDir, 'bin', appMcpBinaryName),
     p.join(exeDir, appMcpBinaryName),
@@ -305,7 +314,7 @@ List<String> resolveServerCommand({
   }
 
   final onPath = whichCommand(appMcpBinaryName, env);
-  if (onPath != null && !_isEphemeralMountPath(onPath)) {
+  if (onPath != null && p.isAbsolute(onPath) && !_isEphemeralMountPath(onPath)) {
     return <String>[onPath];
   }
 
@@ -812,11 +821,12 @@ String? _configProblem(_AgentSpec spec, _Ctx ctx, String path) {
   return null;
 }
 
-bool _addEntry(
+({bool changed, String? prevEntryJson}) _addEntry(
   _AgentSpec spec,
   _Ctx ctx,
   _ConnectData data, {
   bool switchToApp = false,
+  Map<String, Object?>? entryOverride,
 }) {
   final path = ctx.resolve(spec.config)!;
   final problem = _configProblem(spec, ctx, path);
@@ -824,7 +834,7 @@ bool _addEntry(
   final show = ctx.show(path);
   final key = spec.key;
   final cmd = ctx.serverCmd;
-  final entry = _buildEntry(spec.style, cmd);
+  final entry = entryOverride ?? _buildEntry(spec.style, cmd);
   final flags = <String, Object?>{};
 
   final changed = _editFile(path, spec.maxBytes, ctx, (text) {
@@ -860,6 +870,28 @@ bool _addEntry(
     final kind = doc.entry == null
         ? null
         : _entryKind(doc.entryValue, spec.style, cmd);
+    if (entryOverride != null) {
+      if (kind == 'foreign') throw ConnectError(_foreignProblem(ctx, path));
+      if (doc.entry != null) {
+        if (jsonEncode(doc.entryValue) == jsonEncode(entry)) return null;
+        flags['keep_state'] = true;
+        final m = doc.entry!;
+        final lead = text.substring(m.leadStart, m.keyStart);
+        final unit = lead.contains('\n') ? (doc.unit ?? '  ') : null;
+        return '${text.substring(0, m.valStart)}'
+            '${jsonFormatValue(entry, unit, jsonLineIndent(text, m.keyStart))}'
+            '${text.substring(m.valEnd)}';
+      }
+      return jsonInsertMember(
+        text,
+        doc.container!.valStart,
+        doc.inner!,
+        doc.innerClose!,
+        connectServerName,
+        entry,
+        doc.unit,
+      );
+    }
     if (kind == 'current') return null;
     if (kind == 'plugin') {
       // Coexistence: keep a live plugin entry intact unless switching explicitly or target is gone.
@@ -867,6 +899,7 @@ bool _addEntry(
         return null;
       }
       flags['keep_state'] = true;
+      flags['prev_entry'] = jsonEncode(doc.entryValue);
       final m = doc.entry!;
       final lead = text.substring(m.leadStart, m.keyStart);
       final unit = lead.contains('\n') ? (doc.unit ?? '  ') : null;
@@ -877,6 +910,7 @@ bool _addEntry(
     if (kind == 'foreign') throw ConnectError(_foreignProblem(ctx, path));
     if (kind == 'older') {
       flags['keep_state'] = true;
+      flags['prev_entry'] = jsonEncode(doc.entryValue);
       final m = doc.entry!;
       final lead = text.substring(m.leadStart, m.keyStart);
       final unit = lead.contains('\n') ? (doc.unit ?? '  ') : null;
@@ -901,17 +935,26 @@ bool _addEntry(
     state['created_container'] = flags['created_container'] == true;
     data.setFileState(path, state);
   }
-  return changed;
+  return (
+    changed: changed,
+    prevEntryJson: changed ? flags['prev_entry'] as String? : null,
+  );
 }
 
-bool _removeEntry(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
+({bool changed, String? prevEntryJson}) _removeEntry(
+  _AgentSpec spec,
+  _Ctx ctx,
+  _ConnectData data,
+) {
   final path = ctx.resolve(spec.config)!;
   final show = ctx.show(path);
   final key = spec.key;
   final cmd = ctx.serverCmd;
   final state = data.fileState(path);
+  String? removedEntryJson;
 
   final changed = _editFile(path, spec.maxBytes, ctx, (text) {
+    removedEntryJson = null;
     if (text == null || text.trim().isEmpty) return null;
     final JsonConfigDoc doc;
     try {
@@ -927,6 +970,7 @@ bool _removeEntry(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
     if (doc.entry == null) return null;
     final kind = _entryKind(doc.entryValue, spec.style, cmd);
     if (kind == 'foreign') return null;
+    removedEntryJson = jsonEncode(doc.entryValue);
 
     final String next;
     if (state['created_container'] == true && doc.inner!.length == 1) {
@@ -958,7 +1002,7 @@ bool _removeEntry(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
     state.remove('created_container');
     data.setFileState(path, state);
   }
-  return changed;
+  return (changed: changed, prevEntryJson: changed ? removedEntryJson : null);
 }
 
 (int, int)? _findRuleBlock(String text, String show) {
@@ -1208,7 +1252,13 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   return false;
 }
 
-({bool entryChanged, bool ruleChanged, ConnectError? error, String? warning}) _applyAction(
+({
+  bool entryChanged,
+  bool ruleChanged,
+  String? prevEntryJson,
+  ConnectError? error,
+  String? warning,
+}) _applyAction(
   _AgentSpec spec,
   _Ctx ctx,
   _ConnectData data, {
@@ -1217,6 +1267,7 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   bool removeEntry = false,
   bool removeRule = false,
   bool switchToApp = false,
+  Map<String, Object?>? entryOverride,
 }) {
   if (spec.mode != 'auto') {
     throw ConnectError(
@@ -1232,13 +1283,24 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   }
   var entryChanged = false;
   var ruleChanged = false;
+  String? prevEntryJson;
   ConnectError? error;
   String? warning;
 
   if (addEntry) {
-    entryChanged = _addEntry(spec, ctx, data, switchToApp: switchToApp);
+    final added = _addEntry(
+      spec,
+      ctx,
+      data,
+      switchToApp: switchToApp,
+      entryOverride: entryOverride,
+    );
+    entryChanged = added.changed;
+    prevEntryJson = added.prevEntryJson;
   } else if (removeEntry) {
-    entryChanged = _removeEntry(spec, ctx, data);
+    final removed = _removeEntry(spec, ctx, data);
+    entryChanged = removed.changed;
+    prevEntryJson = removed.prevEntryJson;
   }
 
   if (addRule && hasRule) {
@@ -1261,6 +1323,7 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   return (
     entryChanged: entryChanged,
     ruleChanged: ruleChanged,
+    prevEntryJson: prevEntryJson,
     error: error,
     warning: warning,
   );
@@ -1271,16 +1334,31 @@ Map<String, Object?> _finishAction(
   _Ctx ctx,
   _ConnectData data,
   String action,
-  ({bool entryChanged, bool ruleChanged, ConnectError? error, String? warning}) res,
+  ({
+    bool entryChanged,
+    bool ruleChanged,
+    String? prevEntryJson,
+    ConnectError? error,
+    String? warning,
+  }) res,
 ) {
+  Map<String, Object?>? undoRecord;
   if (res.entryChanged || res.ruleChanged) {
     try {
-      data.push({
+      final rec = <String, Object?>{
         'action': action,
         'agent': spec.id,
         'entry': res.entryChanged,
         'rule': res.ruleChanged,
-      });
+        if (res.prevEntryJson != null) 'prev_entry': res.prevEntryJson,
+      };
+      data.push(rec);
+      undoRecord = <String, Object?>{
+        'agent': spec.id,
+        'label': spec.label,
+        'action': action,
+        'at': rec['at'],
+      };
     } on ConnectError {
       // Change itself succeeded; only Undo will not know about it.
     }
@@ -1295,6 +1373,7 @@ Map<String, Object?> _finishAction(
   }
   final detected = _detectOne(spec, ctx);
   if (res.warning != null) detected['warning'] = res.warning;
+  if (undoRecord != null) detected['undo'] = undoRecord;
   return detected;
 }
 
@@ -1390,8 +1469,26 @@ Map<String, Object?> disconnectAgent(
   return _finishAction(spec, ctx, data, 'disconnect', res);
 }
 
+Map<String, Object?>? _decodeEntryOverride(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) return Map<String, Object?>.from(decoded);
+  } on Object {
+    // Ignore damaged prev_entry payloads and fall back to default undo.
+  }
+  return null;
+}
+
 /// Reverse the last connect/disconnect action; returns `null` when nothing to undo.
+///
+/// When [expectAgent], [expectAction], or [expectAt] are provided, refuses to undo
+/// if the top of the shared undo journal does not match (for example when the
+/// Omarchy plugin recorded a newer change in the same journal).
 Map<String, Object?>? undoAgentChange({
+  String? expectAgent,
+  String? expectAction,
+  String? expectAt,
   String? home,
   Map<String, String>? environment,
   int? expectedUid,
@@ -1420,23 +1517,50 @@ Map<String, Object?>? undoAgentChange({
       continue;
     }
     final action = last['action'];
+    if ((expectAgent != null && last['agent'] != expectAgent) ||
+        (expectAction != null && action != expectAction) ||
+        (expectAt != null && last['at'] != expectAt)) {
+      throw ConnectError(
+        'Another tool changed agent settings since then; nothing was undone.',
+      );
+    }
     final entryFlag = last['entry'] == true;
     final ruleFlag = last['rule'] == true;
-    late final ({bool entryChanged, bool ruleChanged, ConnectError? error, String? warning}) res;
+    final prevEntry = _decodeEntryOverride(last['prev_entry']);
+    late final ({
+      bool entryChanged,
+      bool ruleChanged,
+      String? prevEntryJson,
+      ConnectError? error,
+      String? warning,
+    }) res;
     if (action == 'connect') {
-      res = _applyAction(
-        spec,
-        ctx,
-        data,
-        removeEntry: entryFlag,
-        removeRule: ruleFlag,
-      );
+      if (entryFlag && prevEntry != null) {
+        // Restore the replaced plugin or older entry rather than deleting it.
+        res = _applyAction(
+          spec,
+          ctx,
+          data,
+          addEntry: true,
+          entryOverride: prevEntry,
+          removeRule: ruleFlag,
+        );
+      } else {
+        res = _applyAction(
+          spec,
+          ctx,
+          data,
+          removeEntry: entryFlag,
+          removeRule: ruleFlag,
+        );
+      }
     } else if (action == 'disconnect') {
       res = _applyAction(
         spec,
         ctx,
         data,
         addEntry: entryFlag,
+        entryOverride: prevEntry,
         addRule: ruleFlag,
       );
     } else {

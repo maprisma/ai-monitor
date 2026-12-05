@@ -221,7 +221,11 @@ class _DayHistorySection extends StatelessWidget {
                   for (final w in works)
                     SizedBox(
                       width: cardWidth,
-                      child: WorkCard(work: w, i18n: state.i18n),
+                      child: WorkCard(
+                        key: ValueKey('hist-${w['id']}'),
+                        work: w,
+                        i18n: state.i18n,
+                      ),
                     ),
                 ],
               );
@@ -230,7 +234,11 @@ class _DayHistorySection extends StatelessWidget {
         else
           for (var i = 0; i < works.length; i++) ...[
             if (i > 0) const SizedBox(height: 8),
-            WorkCard(work: works[i], i18n: state.i18n),
+            WorkCard(
+              key: ValueKey('hist-${works[i]['id']}'),
+              work: works[i],
+              i18n: state.i18n,
+            ),
           ],
       ],
     );

@@ -142,9 +142,13 @@ static void my_application_activate(GApplication* application) {
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
   // RGBA visual so ~/.config/maprisma/windows.json transparency/blur works on
-  // COSMIC, KDE Plasma, and Hyprland (GTK header bar stays solid).
+  // COSMIC, KDE Plasma, and Hyprland (GTK header bar stays solid). Guarded on
+  // gdk_screen_is_composited() so non-composited X11 sessions stay opaque.
+  GdkScreen* screen = gtk_widget_get_screen(GTK_WIDGET(window));
   GdkVisual* rgba_visual =
-      gdk_screen_get_rgba_visual(gtk_widget_get_screen(GTK_WIDGET(window)));
+      (screen != nullptr && gdk_screen_is_composited(screen))
+          ? gdk_screen_get_rgba_visual(screen)
+          : nullptr;
   if (rgba_visual != nullptr) {
     gtk_widget_set_visual(GTK_WIDGET(window), rgba_visual);
     gtk_widget_set_app_paintable(GTK_WIDGET(window), TRUE);
@@ -229,7 +233,10 @@ static void toggle_activated(GSimpleAction* action, GVariant* parameter,
                              gpointer user_data) {
   GApplication* application = G_APPLICATION(user_data);
   GtkWindow* window = main_window(application);
-  if (window != nullptr && gtk_widget_get_visible(GTK_WIDGET(window))) {
+  // Hide only when the window is visible and currently focused; if it is
+  // behind other windows or on another workspace, raise it instead.
+  if (window != nullptr && gtk_widget_get_visible(GTK_WIDGET(window)) &&
+      gtk_window_is_active(window)) {
     gtk_widget_hide(GTK_WIDGET(window));
     return;
   }
@@ -267,7 +274,12 @@ static void my_application_init(MyApplication* self) {}
 
 MyApplication* my_application_new() {
   g_set_prgname(APPLICATION_ID);
+#if GLIB_CHECK_VERSION(2, 74, 0)
+  const GApplicationFlags flags = G_APPLICATION_DEFAULT_FLAGS;
+#else
+  const GApplicationFlags flags = G_APPLICATION_FLAGS_NONE;
+#endif
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_DEFAULT_FLAGS, nullptr));
+                                     flags, nullptr));
 }

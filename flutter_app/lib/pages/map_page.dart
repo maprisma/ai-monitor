@@ -35,7 +35,9 @@ class MapPage extends StatelessWidget {
                   isError: state.mapMessageError,
                   warning: state.mapWarning,
                   showUndo: state.undoAvailable,
-                  undoLabel: i18n.tr('undo'),
+                  undoLabel: state.undoTargetLabel != null
+                      ? i18n.tr('undoNamed', [state.undoTargetLabel!])
+                      : i18n.tr('undo'),
                   onUndo: state.undoLast,
                 ),
               if (state.mapMessage != null || state.undoAvailable)

@@ -5,6 +5,11 @@ use crate::i18n::{tr, trf};
 use crate::paths::Paths;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
+use tokio::io::AsyncReadExt;
+
+const MAX_STATUS_STDOUT: u64 = 256 * 1024;
+const MAX_TITLE_CHARS: usize = 80;
+const MAX_AGENT_CHARS: usize = 40;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveTask {
@@ -22,6 +27,37 @@ pub struct Status {
     pub live: Vec<LiveTask>,
 }
 
+/// Remove control characters and cap display length to [max_chars] characters.
+pub fn clean_snippet(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Escape `&`, `<`, `>` for StatusNotifierItem rich-text / Pango tooltips (KDE Plasma & Waybar).
+pub fn escape_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Parses one JSON line from `maprisma-ai-monitor-mcp --bar-status`.
 pub fn parse_status(text: &str) -> Option<Status> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -37,17 +73,19 @@ pub fn parse_status(text: &str) -> Option<Status> {
                 .take(5)
                 .filter_map(|item| {
                     let obj = item.as_object()?;
+                    let title = obj
+                        .get("title")
+                        .and_then(|s| s.as_str())
+                        .map(|s| clean_snippet(s, MAX_TITLE_CHARS))
+                        .unwrap_or_default();
+                    let agent = obj
+                        .get("agent")
+                        .and_then(|s| s.as_str())
+                        .map(|s| clean_snippet(s, MAX_AGENT_CHARS))
+                        .unwrap_or_default();
                     Some(LiveTask {
-                        title: obj
-                            .get("title")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        agent: obj
-                            .get("agent")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("")
-                            .to_string(),
+                        title,
+                        agent,
                         status: obj
                             .get("status")
                             .and_then(|s| s.as_str())
@@ -101,7 +139,7 @@ pub fn icon(look: Look) -> &'static str {
 
 pub const ALL_ICONS: [Look; 3] = [Look::Idle, Look::Running, Look::Paused];
 
-/// Tooltip lines describing live agents and today's completed count.
+/// Plain-text tooltip lines (used directly by COSMIC `text::body`).
 pub fn status_lines(s: &Status) -> Vec<String> {
     if !s.known {
         return vec![tr("AI Monitor is not available")];
@@ -113,11 +151,13 @@ pub fn status_lines(s: &Status) -> Vec<String> {
         n => lines.push(trf("{0} agents active", &[&n.to_string()])),
     }
     for task in s.live.iter().filter(|t| t.status != "paused").take(3) {
-        if !task.title.is_empty() {
-            let line = if task.agent.is_empty() {
-                format!("• {}", task.title)
+        let title = clean_snippet(&task.title, MAX_TITLE_CHARS);
+        let agent = clean_snippet(&task.agent, MAX_AGENT_CHARS);
+        if !title.is_empty() {
+            let line = if agent.is_empty() {
+                format!("• {title}")
             } else {
-                format!("• {} ({})", task.title, task.agent)
+                format!("• {title} ({agent})")
             };
             lines.push(line);
         }
@@ -138,10 +178,20 @@ pub fn status_lines(s: &Status) -> Vec<String> {
     lines
 }
 
+/// Markup-safe tooltip lines for StatusNotifierItem hosts (KDE Plasma & Waybar).
+pub fn status_lines_escaped(s: &Status) -> Vec<String> {
+    status_lines(s)
+        .into_iter()
+        .map(|line| escape_markup(&line))
+        .collect()
+}
+
 /// Decides when to query `--bar-status` again: when a watched file changed, or every 60 s.
+/// Also tracks the `ui_prefs` stamp so the language file is only re-read when it changed.
 pub struct Poller {
     paths: Paths,
     seen: Vec<Option<(SystemTime, u64)>>,
+    prefs_seen: Option<Option<(SystemTime, u64)>>,
     asked: Option<Instant>,
     pub every: Duration,
 }
@@ -151,21 +201,30 @@ impl Poller {
         Poller {
             paths,
             seen: vec![],
+            prefs_seen: None,
             asked: None,
             every: Duration::from_secs(60),
         }
     }
 
+    fn stamp(path: &PathBuf) -> Option<(SystemTime, u64)> {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())))
+    }
+
     fn stamps(&self) -> Vec<Option<(SystemTime, u64)>> {
-        self.paths
-            .watched()
-            .iter()
-            .map(|p: &PathBuf| {
-                std::fs::symlink_metadata(p)
-                    .ok()
-                    .and_then(|m| Some((m.modified().ok()?, m.len())))
-            })
-            .collect()
+        self.paths.watched().iter().map(Self::stamp).collect()
+    }
+
+    /// Returns true when `ui_prefs` changed (or on the very first call).
+    pub fn prefs_changed(&mut self) -> bool {
+        let cur = Self::stamp(&self.paths.ui_prefs);
+        if self.prefs_seen.as_ref() != Some(&cur) {
+            self.prefs_seen = Some(cur);
+            return true;
+        }
+        false
     }
 
     pub fn due(&mut self, now: Instant) -> bool {
@@ -183,19 +242,30 @@ impl Poller {
     }
 }
 
-/// Runs `maprisma-ai-monitor-mcp --bar-status` (timeout 5 s) and parses its JSON line.
+/// Runs `maprisma-ai-monitor-mcp --bar-status` (timeout 5 s, stdout capped at 256 KiB,
+/// stderr silenced) and parses its JSON line.
 pub async fn read_status(programs: &crate::programs::Programs) -> Option<Status> {
-    let c = programs.bar_status();
-    let run = tokio::process::Command::new(&c.program)
+    let c = programs.bar_status()?;
+    let mut child = tokio::process::Command::new(&c.program)
         .args(&c.args)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(5), run)
-        .await
-        .ok()?
+        .spawn()
         .ok()?;
-    parse_status(&String::from_utf8_lossy(&out.stdout))
+    let stdout = child.stdout.take()?;
+    let read_future = async move {
+        let mut limited = stdout.take(MAX_STATUS_STDOUT);
+        let mut buf = Vec::new();
+        let _ = limited.read_to_end(&mut buf).await;
+        let _ = child.wait().await;
+        buf
+    };
+    let bytes = tokio::time::timeout(Duration::from_secs(5), read_future)
+        .await
+        .ok()?;
+    parse_status(&String::from_utf8_lossy(&bytes))
 }
 
 #[cfg(test)]
@@ -203,19 +273,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parsing() {
-        let s = parse_status(
-            r#"{"ok":true,"active":2,"paused":1,"done_today":4,"live":[{"title":"Write brief","agent":"Claude Code","status":"active"}]}"#,
-        )
-        .unwrap();
+    fn parsing_sanitizes_control_chars_and_caps_length() {
+        let long_title = format!("<b>{}&</b>\x07\n", "a".repeat(120));
+        let json = serde_json::json!({
+            "ok": true,
+            "active": 1,
+            "paused": 0,
+            "done_today": 2,
+            "live": [{"title": long_title, "agent": "Claude\nCode", "status": "active"}]
+        })
+        .to_string();
+        let s = parse_status(&json).unwrap();
         assert!(s.known);
-        assert_eq!(s.active, 2);
-        assert_eq!(s.paused, 1);
-        assert_eq!(s.done_today, 4);
+        assert_eq!(s.active, 1);
         assert_eq!(s.live.len(), 1);
-        assert_eq!(s.live[0].title, "Write brief");
+        assert!(s.live[0].title.chars().count() <= MAX_TITLE_CHARS);
+        assert!(!s.live[0].title.chars().any(|c| c.is_control()));
+        assert_eq!(s.live[0].agent, "ClaudeCode");
         assert!(parse_status(r#"{"ok":false}"#).is_none());
         assert!(parse_status("not json").is_none());
+    }
+
+    #[test]
+    fn tooltip_markup_escaping() {
+        crate::i18n::set_language("en");
+        let s = Status {
+            known: true,
+            active: 1,
+            live: vec![LiveTask {
+                title: "<b>Fake & <img src=x></b>".into(),
+                agent: "Agent<1>".into(),
+                status: "active".into(),
+            }],
+            ..Default::default()
+        };
+        let escaped = status_lines_escaped(&s);
+        assert_eq!(
+            escaped,
+            [
+                "1 agent active",
+                "• &lt;b&gt;Fake &amp; &lt;img src=x&gt;&lt;/b&gt; (Agent&lt;1&gt;)",
+            ]
+        );
     }
 
     #[test]
@@ -300,6 +399,8 @@ mod tests {
         };
         let mut p = Poller::new(paths.clone());
         let t = Instant::now();
+        assert!(p.prefs_changed());
+        assert!(!p.prefs_changed());
         assert!(p.due(t));
         assert!(!p.due(t + Duration::from_secs(2)));
         std::fs::write(paths.database(), "db").unwrap();

@@ -370,6 +370,8 @@ String writeConfig(
     throw SettingsError(
       'The settings file could not be written (${e.osError?.message ?? e.message}).',
     );
+  } on StateError catch (e) {
+    throw SettingsError('The settings file could not be written (${e.message}).');
   }
   return path;
 }

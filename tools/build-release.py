@@ -79,7 +79,12 @@ def main() -> None:
         check_identity(stage)
 
         flutter_cmd = ["flutter", "--suppress-analytics", "--no-version-check"]
-        subprocess.run([*flutter_cmd, "pub", "get"], cwd=stage, env=build_env, check=True)
+        subprocess.run(
+            [*flutter_cmd, "pub", "get", "--enforce-lockfile"],
+            cwd=stage,
+            env=build_env,
+            check=True,
+        )
         subprocess.run(
             [*flutter_cmd, "build", "linux", "--release", "--no-pub"],
             cwd=stage,
@@ -93,7 +98,12 @@ def main() -> None:
 
         (bundle / "bin").mkdir(exist_ok=True)
         core = tmp / "packages/maprisma_ai_monitor_core"
-        subprocess.run(["dart", "pub", "get"], cwd=core, env=build_env, check=True)
+        subprocess.run(
+            ["dart", "pub", "get", "--enforce-lockfile"],
+            cwd=core,
+            env=build_env,
+            check=True,
+        )
         subprocess.run(
             [
                 "dart",
@@ -144,6 +154,10 @@ def main() -> None:
         )
         for icon in sorted((ROOT / "packaging/bar").glob("*.svg")):
             put(icon, top / f"share/icons/hicolor/scalable/apps/{icon.name}")
+        for script_name in ("install.sh", "uninstall.sh"):
+            dest = top / script_name
+            put(ROOT / f"packaging/{script_name}", dest)
+            dest.chmod(0o755)
         put(ROOT / "LICENSE", top / "LICENSE")
 
         archive = dist / f"{BINARY}-{ver}-x86_64.tar.gz"

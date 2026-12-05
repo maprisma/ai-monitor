@@ -194,4 +194,204 @@ void main() {
     expect(find.text(aiMonitorTranslations['de']!['help']!), findsAtLeastNWidgets(1));
     expect(find.text(aiMonitorTranslations['de']!['helpStartTitle']!), findsOneWidget);
   });
+
+  test('B1: readHistoryHint and readHistoryConfirmHint cover all exposed fields in 8 languages', () {
+    // Every language must mention all exposed field categories in BOTH hint & confirm text.
+    const requiredPerLang = <String, List<String>>{
+      'en': [
+        'title',
+        'topic',
+        'description',
+        'summar',
+        'highlight',
+        'tag',
+        'agent',
+        'model',
+        'client',
+        'language',
+        'duration',
+        'token',
+        'cost',
+        'payment',
+        'plan',
+      ],
+      'de': [
+        'titel',
+        'thema',
+        'beschreibung',
+        'zusammenfassung',
+        'highlight',
+        'tag',
+        'agent',
+        'modell',
+        'client',
+        'sprache',
+        'dauer',
+        'token',
+        'kosten',
+        'bezahlart',
+        'tarif',
+      ],
+      'fr': [
+        'titre',
+        'sujet',
+        'description',
+        'résumé',
+        'points forts',
+        'étiquette',
+        'agent',
+        'modèle',
+        'client',
+        'langue',
+        'durée',
+        'jeton',
+        'coût',
+        'paiement',
+        'offre',
+      ],
+      'es': [
+        'título',
+        'tema',
+        'descripci',
+        'resúmen',
+        'puntos clave',
+        'etiqueta',
+        'agente',
+        'modelo',
+        'cliente',
+        'idioma',
+        'duración',
+        'token',
+        'coste',
+        'pago',
+        'plan',
+      ],
+      'it': [
+        'titol',
+        'argoment',
+        'descrizion',
+        'riepilog',
+        'punti chiave',
+        'tag',
+        'agent',
+        'modell',
+        'client',
+        'lingua',
+        'durata',
+        'token',
+        'cost',
+        'pagamento',
+        'piano',
+      ],
+      'pt': [
+        'título',
+        'tema',
+        'descriç',
+        'resumo',
+        'destaque',
+        'etiqueta',
+        'agente',
+        'modelo',
+        'cliente',
+        'idioma',
+        'duração',
+        'token',
+        'custo',
+        'pagamento',
+        'plano',
+      ],
+      'nl': [
+        'titel',
+        'onderwerp',
+        'beschrijving',
+        'samenvatting',
+        'hoogtepunt',
+        'tag',
+        'agent',
+        'model',
+        'client',
+        'taal',
+        'duur',
+        'token',
+        'kosten',
+        'betaalwijze',
+        'abonnementsnaam',
+      ],
+      'pl': [
+        'tytuł',
+        'temat',
+        'opis',
+        'podsumow',
+        'najważniejsze',
+        'tag',
+        'agent',
+        'model',
+        'klient',
+        'język',
+        'czas trwania',
+        'token',
+        'koszt',
+        'płatności',
+        'plan',
+      ],
+    };
+
+    for (final lang in supportedLanguageCodes) {
+      final hint = aiMonitorTranslations[lang]!['readHistoryHint']!.toLowerCase();
+      final confirm = aiMonitorTranslations[lang]!['readHistoryConfirmHint']!.toLowerCase();
+      for (final kw in requiredPerLang[lang]!) {
+        expect(hint, contains(kw), reason: '$lang readHistoryHint missing "$kw"');
+        expect(confirm, contains(kw), reason: '$lang readHistoryConfirmHint missing "$kw"');
+      }
+    }
+  });
+
+  test('Low 14: Polish 3-form CLDR plurals pick one / few / many accurately', () {
+    final pl = AiMonitorI18n(languageSetting: 'pl');
+    expect(pl.trn('clearedN', 1), 'Usunięto 1 zadanie.');
+    expect(pl.trn('clearedN', 2), 'Usunięto 2 zadania.');
+    expect(pl.trn('clearedN', 4), 'Usunięto 4 zadania.');
+    expect(pl.trn('clearedN', 5), 'Usunięto 5 zadań.');
+    expect(pl.trn('clearedN', 12), 'Usunięto 12 zadań.');
+    expect(pl.trn('clearedN', 22), 'Usunięto 22 zadania.');
+    expect(pl.trn('clearedN', 25), 'Usunięto 25 zadań.');
+  });
+
+  testWidgets('B6: shortening Keep history asks for confirmation before pruning older tasks', (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final oldStore = openStore(
+      dataDir: dataDir,
+      environment: env,
+      clock: () => now - 60 * 86400, // 60 days old
+    );
+    oldStore.log('Old finished task', 'Completed two months ago.', topic: 'Archive', agent: 'Claude Code');
+    oldStore.close();
+
+    final state = makeState();
+    addTearDown(state.dispose);
+    state.openSettings();
+    await pumpApp(tester, state);
+
+    // First selection arms confirmation without deleting yet.
+    state.setRetention(30);
+    await tester.pumpAndSettle();
+    expect(state.confirmRetention, isTrue);
+    expect(state.pendingRetentionPruneCount, 1);
+    expect(find.byKey(const ValueKey('confirm-retention-btn')), findsOneWidget);
+
+    // Verify work is still in the database before confirming.
+    final checkStore = openStore(dataDir: dataDir, environment: env);
+    expect(checkStore.list(days: 365).length, 1);
+    checkStore.close();
+
+    // Confirm deletes the older task and saves retention_days=30.
+    await tester.tap(find.byKey(const ValueKey('confirm-retention-btn')));
+    await tester.pumpAndSettle();
+    expect(state.confirmRetention, isFalse);
+    expect(state.retentionDays, 30);
+
+    final afterStore = openStore(dataDir: dataDir, environment: env);
+    expect(afterStore.list(days: 365), isEmpty);
+    afterStore.close();
+  });
 }

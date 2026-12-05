@@ -256,5 +256,24 @@ void main() {
     Link(p.join(symData.path, dbFileName)).createSync(targetDb.path);
     final bad = barStatusSnapshot(dataDir: symData.path, configPath: configPath);
     expect(bad['ok'], isFalse);
+
+    // Strictly read-only: v2 database is refused with ok:false and left byte-identical (B5)
+    final v2Dir = Directory(p.join(tempHome.path, 'bar_v2'))..createSync();
+    final v2Store = openStore(
+      dataDir: v2Dir.path,
+      environment: env,
+      targetSchemaVersion: 2,
+      migrations: {1: defaultMigrations[1]!, 2: defaultMigrations[2]!},
+    );
+    expect(v2Store.userVersion, 2);
+    v2Store.close();
+    final v2Db = File(p.join(v2Dir.path, dbFileName));
+    final beforeBytes = v2Db.readAsBytesSync();
+    final beforeMtime = v2Db.lastModifiedSync();
+
+    final v2Snap = barStatusSnapshot(dataDir: v2Dir.path, configPath: configPath);
+    expect(v2Snap['ok'], isFalse);
+    expect(v2Db.readAsBytesSync(), beforeBytes);
+    expect(v2Db.lastModifiedSync(), beforeMtime);
   });
 }

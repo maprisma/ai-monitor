@@ -275,24 +275,137 @@ void main() {
       expect(disc['connected'], isFalse);
     });
 
-    test('resolveServerCommand uses APPIMAGE when set and refuses /tmp/.mount_* paths', () {
+    test('resolveServerCommand guards APPIMAGE with APPDIR and basename, refuses /tmp/.mount_* and relative PATH', () {
       final fakeAppImage = File(p.join(tempHome.path, 'Maprisma-AI-Monitor-0.1.0-x86_64.AppImage'))
         ..writeAsStringSync('#!/bin/sh\n');
       chmodPath(fakeAppImage.path, 0x1ed);
 
+      const appDir = '/tmp/.mount_MaprisXYZ';
+      const mountExe = '$appDir/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor';
+
+      // Valid AppImage: APPDIR set, exe inside APPDIR, basename contains ai-monitor.
       final cmd = resolveServerCommand(
-        environment: {...env, 'APPIMAGE': fakeAppImage.path},
-        executableOverride: '/tmp/.mount_MaprisXYZ/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor',
+        environment: {...env, 'APPIMAGE': fakeAppImage.path, 'APPDIR': appDir},
+        executableOverride: mountExe,
       );
       expect(cmd, [fakeAppImage.path, 'mcp']);
 
+      // Inherited foreign APPIMAGE (e.g. Cursor.AppImage) is ignored when launched from tarball!
+      final foreignAppImage = File(p.join(tempHome.path, 'Cursor.AppImage'))
+        ..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(foreignAppImage.path, 0x1ed);
+      final appRoot = Directory(p.join(tempHome.path, 'opt', 'maprisma-ai-monitor'))
+        ..createSync(recursive: true);
+      final mcpBin = File(p.join(appRoot.path, 'bin', appMcpBinaryName))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(mcpBin.path, 0x1ed);
+
+      final fromTarball = resolveServerCommand(
+        environment: {
+          ...env,
+          'APPIMAGE': foreignAppImage.path,
+          'APPDIR': '/tmp/.mount_Cursor123',
+        },
+        executableOverride: p.join(appRoot.path, 'maprisma-ai-monitor'),
+      );
+      expect(fromTarball, [mcpBin.path]);
+
+      // Foreign basename even with matching APPDIR is ignored (and ephemeral mount throws).
       expect(
         () => resolveServerCommand(
-          environment: env,
-          executableOverride: '/tmp/.mount_MaprisXYZ/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor',
+          environment: {...env, 'APPIMAGE': foreignAppImage.path, 'APPDIR': appDir},
+          executableOverride: mountExe,
         ),
         throwsA(isA<ConnectError>()),
       );
+
+      // Missing APPIMAGE from ephemeral mount throws.
+      expect(
+        () => resolveServerCommand(
+          environment: env,
+          executableOverride: mountExe,
+        ),
+        throwsA(isA<ConnectError>()),
+      );
+
+      // Relative PATH entry is ignored (Low 3).
+      final relExe = p.join(tempHome.path, 'no-bin-here', 'maprisma-ai-monitor');
+      final cmdRel = resolveServerCommand(
+        environment: {...env, 'PATH': '.:relative/bin'},
+        executableOverride: relExe,
+      );
+      expect(p.isAbsolute(cmdRel.first), isTrue);
+    });
+
+    test('undo restores previous plugin entry on switchToApp and guards shared journal', () {
+      installFakeBin('claude');
+      installFakeBin('opencode');
+      final pluginLauncher = File(
+        p.join(tempHome.path, '.config', 'omarchy', 'plugins', 'ubruckhaus.ai-monitor', 'scripts', pluginMcpLauncherName),
+      )
+        ..createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(pluginLauncher.path, 0x1ed);
+
+      final claudeCfg = File(p.join(tempHome.path, '.claude.json'))
+        ..writeAsStringSync(
+          '{\n  "mcpServers": {\n    "ai-monitor": {\n      "type": "stdio",\n      "command": "${pluginLauncher.path}",\n      "args": []\n    }\n  }\n}\n',
+        );
+
+      // Switch from plugin to app.
+      final switched = connectAgent(
+        'claude',
+        switchToApp: true,
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(switched['server_source'], 'app');
+      final undoMeta = switched['undo']! as Map<String, Object?>;
+      expect(undoMeta['agent'], 'claude');
+
+      // Another tool modifies a different agent (pushes onto shared journal).
+      connectAgent(
+        'opencode',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+
+      // Guarded undo for claude refuses instead of silently undoing opencode!
+      expect(
+        () => undoAgentChange(
+          expectAgent: 'claude',
+          expectAction: 'connect',
+          expectAt: undoMeta['at']! as String,
+          home: tempHome.path,
+          environment: env,
+          serverCommandOverride: fakeServerCmd,
+        ),
+        throwsA(isA<ConnectError>()),
+      );
+
+      // Undo opencode first, then undo claude -> restores plugin entry!
+      final undoneOc = undoAgentChange(
+        expectAgent: 'opencode',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(undoneOc?['connected'], isFalse);
+
+      final undoneClaude = undoAgentChange(
+        expectAgent: 'claude',
+        expectAction: 'connect',
+        expectAt: undoMeta['at']! as String,
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(undoneClaude?['connected'], isTrue);
+      expect(undoneClaude?['server_source'], 'plugin');
+      expect(claudeCfg.readAsStringSync(), contains(pluginLauncher.path));
     });
   });
 

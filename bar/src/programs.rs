@@ -2,35 +2,58 @@
 //! - `maprisma-ai-monitor` (single-instance Flutter window, supports `--toggle`);
 //! - `maprisma-ai-monitor-mcp --bar-status` (read-only status snapshot).
 //!
-//! Looked up next to the bar executable, then `..` (when the bar binary sits inside `app/bin/`
-//! next to `app/maprisma-ai-monitor`), then `~/.local/bin`, then `PATH`.
-//! Argv only, never a shell.
+//! Looked up next to the bar executable, in its parent directory (for `app/bin/`
+//! bundles), in `~/.local/bin`, `~/.local/opt/maprisma-ai-monitor`, or absolute
+//! `PATH` entries only (never relative `PATH` entries and never a shell).
 use std::path::{Path, PathBuf};
 
 pub const WINDOW: &str = "maprisma-ai-monitor";
 pub const CORE: &str = "maprisma-ai-monitor-mcp";
 
-/// Find [name] next to [exe], in its parent directory (for `app/bin/` bundles),
-/// in `~/.local/bin`, or else return the bare name for `PATH` lookup.
-pub fn program(name: &str, exe: Option<&Path>, home: &Path) -> PathBuf {
+/// Resolve an absolute path to [name] without consulting relative `PATH` entries.
+pub fn find_program(
+    name: &str,
+    exe: Option<&Path>,
+    home: &Path,
+    path_env: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(dir) = exe.and_then(Path::parent) {
         let sibling = dir.join(name);
         if sibling.is_file() {
-            return sibling;
+            return Some(sibling);
         }
         if let Some(parent) = dir.parent() {
             let up = parent.join(name);
             if up.is_file() {
-                return up;
+                return Some(up);
             }
         }
     }
-    let local = home.join(".local/bin").join(name);
-    if local.is_file() {
-        local
-    } else {
-        PathBuf::from(name)
+    let local_bin = home.join(".local/bin").join(name);
+    if local_bin.is_file() {
+        return Some(local_bin);
     }
+    for rel in [
+        ".local/opt/maprisma-ai-monitor",
+        ".local/opt/maprisma-ai-monitor/bin",
+    ] {
+        let candidate = home.join(rel).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(raw_path) = path_env {
+        for entry in std::env::split_paths(raw_path) {
+            if !entry.is_absolute() {
+                continue;
+            }
+            let candidate = entry.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,47 +88,49 @@ pub fn spawn_logged(command: Command) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Programs {
-    pub window: PathBuf,
-    pub core: PathBuf,
+    pub window: Option<PathBuf>,
+    pub core: Option<PathBuf>,
 }
 
 impl Programs {
-    pub fn find(exe: Option<&Path>, home: &Path) -> Self {
+    pub fn find(exe: Option<&Path>, home: &Path, path_env: Option<&str>) -> Self {
         Programs {
-            window: program(WINDOW, exe, home),
-            core: program(CORE, exe, home),
+            window: find_program(WINDOW, exe, home, path_env),
+            core: find_program(CORE, exe, home, path_env),
         }
     }
 
     pub fn session() -> Self {
+        let path_env = std::env::var("PATH").ok();
         Self::find(
             std::env::current_exe().ok().as_deref(),
             &crate::paths::Paths::session().home,
+            path_env.as_deref(),
         )
     }
 
     /// Left click: toggle the main window (shown -> hidden, else shown and raised).
-    pub fn toggle(&self) -> Command {
-        Command {
-            program: self.window.clone(),
+    pub fn toggle(&self) -> Option<Command> {
+        Some(Command {
+            program: self.window.clone()?,
             args: vec!["--toggle".into()],
-        }
+        })
     }
 
     /// Context menu "Open AI Monitor": show and raise the main window.
-    pub fn open(&self) -> Command {
-        Command {
-            program: self.window.clone(),
+    pub fn open(&self) -> Option<Command> {
+        Some(Command {
+            program: self.window.clone()?,
             args: vec![],
-        }
+        })
     }
 
     /// Read-only bar status JSON snapshot from the bundled core binary.
-    pub fn bar_status(&self) -> Command {
-        Command {
-            program: self.core.clone(),
+    pub fn bar_status(&self) -> Option<Command> {
+        Some(Command {
+            program: self.core.clone()?,
             args: vec!["--bar-status".into()],
-        }
+        })
     }
 }
 
@@ -114,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finding_the_programs() {
+    fn finding_the_programs_skips_relative_path() {
         let root = std::env::temp_dir().join(format!("aim-programs-{}", std::process::id()));
         let app_dir = root.join("app");
         let bin_dir = app_dir.join("bin");
@@ -123,17 +148,24 @@ mod tests {
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         let tray = bin_dir.join("maprisma-ai-monitor-tray");
 
-        assert_eq!(program(WINDOW, Some(&tray), &home), PathBuf::from(WINDOW));
+        // Relative PATH entries must never be trusted.
+        assert_eq!(find_program(WINDOW, Some(&tray), &home, Some(".:relative")), None);
         std::fs::write(home.join(".local/bin").join(WINDOW), "").unwrap();
         assert_eq!(
-            program(WINDOW, Some(&tray), &home),
-            home.join(".local/bin").join(WINDOW)
+            find_program(WINDOW, Some(&tray), &home, None),
+            Some(home.join(".local/bin").join(WINDOW))
         );
         // Bundle layout: app/maprisma-ai-monitor + app/bin/maprisma-ai-monitor-tray
         std::fs::write(app_dir.join(WINDOW), "").unwrap();
-        assert_eq!(program(WINDOW, Some(&tray), &home), app_dir.join(WINDOW));
+        assert_eq!(
+            find_program(WINDOW, Some(&tray), &home, None),
+            Some(app_dir.join(WINDOW))
+        );
         std::fs::write(bin_dir.join(CORE), "").unwrap();
-        assert_eq!(program(CORE, Some(&tray), &home), bin_dir.join(CORE));
+        assert_eq!(
+            find_program(CORE, Some(&tray), &home, None),
+            Some(bin_dir.join(CORE))
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -141,12 +173,21 @@ mod tests {
     #[test]
     fn commands() {
         let p = Programs {
-            window: "w".into(),
-            core: "c".into(),
+            window: Some("/opt/w".into()),
+            core: Some("/opt/c".into()),
         };
         let args = |c: Command| (c.program.to_string_lossy().into_owned(), c.args.join(" "));
-        assert_eq!(args(p.toggle()), ("w".into(), "--toggle".into()));
-        assert_eq!(args(p.open()), ("w".into(), String::new()));
-        assert_eq!(args(p.bar_status()), ("c".into(), "--bar-status".into()));
+        assert_eq!(args(p.toggle().unwrap()), ("/opt/w".into(), "--toggle".into()));
+        assert_eq!(args(p.open().unwrap()), ("/opt/w".into(), String::new()));
+        assert_eq!(
+            args(p.bar_status().unwrap()),
+            ("/opt/c".into(), "--bar-status".into())
+        );
+        let empty = Programs {
+            window: None,
+            core: None,
+        };
+        assert!(empty.toggle().is_none());
+        assert!(empty.bar_status().is_none());
     }
 }

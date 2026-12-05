@@ -94,14 +94,65 @@ class MonitorSettingsPage extends StatelessWidget {
         SettingsSection(
           title: i18n.tr('historySection'),
           children: [
-            SettingsChoice<int?>(
-              title: i18n.tr('keepHistory'),
-              description: i18n.tr('keepHint'),
-              value: retentionChoices.any((c) => c.$1 == state.retentionDays)
-                  ? state.retentionDays
-                  : 365,
-              choices: retentionChoices,
-              onChanged: configBlocked ? null : state.setRetention,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsChoice<int?>(
+                  title: i18n.tr('keepHistory'),
+                  description: i18n.tr('keepHint'),
+                  value: retentionChoices.any((c) => c.$1 == state.retentionDays)
+                      ? state.retentionDays
+                      : 365,
+                  choices: retentionChoices,
+                  onChanged: configBlocked ? null : state.setRetention,
+                ),
+                if (state.confirmRetention)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                    child: Card(
+                      color: scheme.errorContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              i18n.trn(
+                                'retentionConfirmN',
+                                state.pendingRetentionPruneCount,
+                              ),
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onErrorContainer,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                FilledButton(
+                                  key: const ValueKey('confirm-retention-btn'),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: scheme.error,
+                                    foregroundColor: scheme.onError,
+                                  ),
+                                  onPressed: state.confirmSetRetention,
+                                  child: Text(i18n.tr('retentionConfirmBtn')),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () {
+                                    state.clearConfirmPrompts();
+                                    state.refreshAll();
+                                  },
+                                  child: Text(i18n.tr('closeCard')),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

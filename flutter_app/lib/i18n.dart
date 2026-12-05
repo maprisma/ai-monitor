@@ -93,13 +93,29 @@ class AiMonitorI18n {
     return args.isEmpty ? template : formatTemplate(template, args);
   }
 
-  /// Translate a plural string key (`[singular, plural]`) in the active language.
+  /// Translate a plural string key in the active language (including 3-form Polish CLDR).
   String trn(String key, int n, [List<Object?>? args]) {
     final lang = effectiveLanguage;
     final forms =
         aiMonitorPlurals[lang]?[key] ?? aiMonitorPlurals['en']?[key];
     if (forms == null || forms.isEmpty) return tr(key, args ?? [n]);
-    final index = (n == 1 || forms.length == 1) ? 0 : 1;
+    final abs = n.abs();
+    final int index;
+    if (forms.length == 1) {
+      index = 0;
+    } else if (lang == 'pl' && forms.length >= 3) {
+      final mod10 = abs % 10;
+      final mod100 = abs % 100;
+      if (abs == 1) {
+        index = 0;
+      } else if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+        index = 1;
+      } else {
+        index = 2;
+      }
+    } else {
+      index = abs == 1 ? 0 : 1;
+    }
     return formatTemplate(forms[index], args ?? [n]);
   }
 
