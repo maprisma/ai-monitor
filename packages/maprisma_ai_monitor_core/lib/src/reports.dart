@@ -629,3 +629,85 @@ String exportReport(
   }
   return destPath;
 }
+
+/// Read-only status snapshot for the COSMIC panel applet and KDE/Hyprland tray.
+///
+/// Returns `{ok: true, active, paused, done_today, live}` without creating the
+/// database when it does not exist yet and without reading any agent configs.
+/// Returns `{ok: false}` if the database path fails safety or schema checks.
+Map<String, Object?> barStatusSnapshot({
+  String? dataDir,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+  int Function()? clock,
+}) {
+  try {
+    final dir = dataDir ?? defaultDataDir(environment: environment);
+    final dbPath = p.join(dir, dbFileName);
+    final info = fileIdentity(dbPath, noFollow: true);
+    if (info == null) {
+      if (FileSystemEntity.typeSync(dbPath, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return <String, Object?>{
+          'ok': true,
+          'active': 0,
+          'paused': 0,
+          'done_today': 0,
+          'live': const <Map<String, Object?>>[],
+        };
+      }
+      return const <String, Object?>{'ok': false};
+    }
+
+    final store = openStore(
+      dataDir: dir,
+      configPath: configPath,
+      environment: environment,
+      expectedUid: expectedUid,
+      clock: clock,
+    );
+    try {
+      final today = todayReport(store);
+      final liveRaw = today['live'] as List<Map<String, Object?>>;
+      final doneRaw = today['done'] as List<Map<String, Object?>>;
+      var active = 0;
+      var paused = 0;
+      final liveSummary = <Map<String, Object?>>[];
+      for (final item in liveRaw) {
+        final status = (item['status'] ?? '').toString();
+        if (status == 'paused') {
+          paused++;
+        } else {
+          active++;
+        }
+        if (liveSummary.length < 5) {
+          final title = collapseSpaces(
+            (item['title'] ?? '').toString().replaceAll(_controlInlineRe, ' '),
+          );
+          final agent = collapseSpaces(
+            (item['agent'] ?? '').toString().replaceAll(_controlInlineRe, ' '),
+          );
+          liveSummary.add(<String, Object?>{
+            'title': title,
+            'agent': agent,
+            'status': status == 'paused' ? 'paused' : 'active',
+          });
+        }
+      }
+      return <String, Object?>{
+        'ok': true,
+        'active': active,
+        'paused': paused,
+        'done_today': doneRaw.length,
+        'live': liveSummary,
+      };
+    } finally {
+      store.close();
+    }
+  } on StoreError {
+    return const <String, Object?>{'ok': false};
+  } on Object {
+    return const <String, Object?>{'ok': false};
+  }
+}

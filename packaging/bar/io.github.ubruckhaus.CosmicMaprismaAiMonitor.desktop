@@ -1,0 +1,20 @@
+[Desktop Entry]
+Name=Maprisma AI Monitor
+Comment=Click to open or close AI Monitor; the icon highlights while an AI agent is working
+Type=Application
+Exec=maprisma-ai-monitor-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;AI;Agent;Monitor;Activity;Maprisma;
+Icon=io.github.ubruckhaus.CosmicMaprismaAiMonitor-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
+X-OverflowPriority=10
+Comment[de]=Klicken öffnet oder schließt AI Monitor; das Symbol leuchtet auf, solange ein KI-Agent arbeitet
+Comment[fr]=Cliquer ouvre ou ferme AI Monitor ; l’icône s’illumine lorsqu’un agent IA travaille
+Comment[es]=Haz clic para abrir o cerrar AI Monitor; el icono se resalta mientras un agente de IA trabaja
+Comment[it]=Clic per aprire o chiudere AI Monitor; l’icona si evidenzia mentre un agente IA lavora
+Comment[pt]=Clique para abrir ou fechar o AI Monitor; o ícone destaca-se enquanto um agente de IA trabalha
+Comment[nl]=Klik om AI Monitor te openen of te sluiten; het pictogram licht op terwijl een AI-agent werkt
+Comment[pl]=Kliknij, aby otworzyć lub zamknąć AI Monitor; ikona podświetla się, gdy pracuje agent AI

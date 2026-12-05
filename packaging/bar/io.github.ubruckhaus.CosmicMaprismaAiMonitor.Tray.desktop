@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Maprisma AI Monitor tray
+Name[de]=Maprisma AI Monitor im Systembereich
+Name[fr]=Icône de notification Maprisma AI Monitor
+Name[es]=Bandeja de Maprisma AI Monitor
+Name[it]=Area di notifica di Maprisma AI Monitor
+Name[pt]=Bandeja do Maprisma AI Monitor
+Name[nl]=Maprisma AI Monitor in het systeemvak
+Name[pl]=Zasobnik Maprisma AI Monitor
+Exec=maprisma-ai-monitor-tray
+Icon=io.github.ubruckhaus.CosmicMaprismaAiMonitor-symbolic
+Terminal=false
+OnlyShowIn=KDE;Hyprland;

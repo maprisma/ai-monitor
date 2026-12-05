@@ -1,0 +1,40 @@
+[package]
+name = "maprisma-ai-monitor-bar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Maprisma AI Monitor's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
+
+[lib]
+name = "ai_monitor_bar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maprisma-ai-monitor-tray"
+path = "src/tray/main.rs"
+
+[[bin]]
+name = "maprisma-ai-monitor-applet"
+path = "src/applet/main.rs"
+required-features = ["applet"]
+
+[features]
+default = ["applet"]
+# The COSMIC applet needs libcosmic; `--no-default-features` builds the tray only.
+applet = ["dep:libcosmic"]
+
+[dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "rt-multi-thread", "sync"] }
+serde_json = "1"
+
+[dependencies.libcosmic]
+git = "https://github.com/maprisma/libcosmic"
+# Same Maprisma libcosmic fork/rev used across the Maprisma app family.
+rev = "40d534c5d5a463cc473e0c9f01ad2da068b11bcd"
+default-features = false
+features = ["applet", "applet-token", "dbus-config", "tokio", "wayland", "winit"]
+optional = true
+
+[profile.release]
+lto = "thin"

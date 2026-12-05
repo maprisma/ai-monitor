@@ -40,6 +40,14 @@ case "${1:-}" in
     shift
     exec "$here/usr/lib/maprisma-ai-monitor/bin/maprisma-ai-monitor-mcp" "$@"
     ;;
+  tray)
+    shift
+    exec "$here/usr/lib/maprisma-ai-monitor/bin/maprisma-ai-monitor-tray" "$@"
+    ;;
+  applet)
+    shift
+    exec "$here/usr/lib/maprisma-ai-monitor/bin/maprisma-ai-monitor-applet" "$@"
+    ;;
   *)
     exec "$here/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor" "$@"
     ;;

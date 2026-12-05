@@ -122,14 +122,25 @@ oversized, or damaged files are never modified.
   Omarchy toggles on Hyprland and `theme_blur` on KDE/COSMIC); `Esc` steps back
   through overlays before hiding; `1`–`4` switch tabs, `?` opens Help, `F12`
   saves a PNG screenshot into `~/Pictures/Maprisma AI Monitor`.
+- **Panel & tray icons (`bar/`):** Optional Rust bar icons bundled with every
+  release:
+  - **COSMIC:** `maprisma-ai-monitor-applet` (`io.github.ubruckhaus.CosmicMaprismaAiMonitor.desktop`)
+  - **KDE Plasma & Hyprland:** `maprisma-ai-monitor-tray` (`org.kde.StatusNotifierItem`, autostart desktop entry `OnlyShowIn=KDE;Hyprland;`)
+  - Both highlight while an agent is active, show live tasks in their tooltip,
+    toggle the window on click (`maprisma-ai-monitor --toggle`), and poll only
+    the AI Monitor SQLite database (`maprisma-ai-monitor-mcp --bar-status`) —
+    never reading agent config files.
 
 ## Building from source
 
-Requires Flutter/Dart SDK (3.8+), GTK3 development headers, and `libsqlite3`:
+Requires Flutter/Dart SDK (3.8+), Rust toolchain (for `bar/`), GTK3 development headers, and `libsqlite3`:
 
 ```sh
 # Run pure-Dart core tests (store, MCP server, connect, reports, model)
 (cd packages/maprisma_ai_monitor_core && dart pub get && dart analyze && dart test)
+
+# Run Rust bar applet/tray unit tests
+(cd bar && cargo test --no-default-features)
 
 # Run Flutter UI & desktop theme tests
 (cd flutter_app && flutter pub get && flutter analyze && flutter test)

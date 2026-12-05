@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><defs><style type="text/css" id="current-color-scheme">.ColorScheme-Highlight { color:#3daee9; }</style></defs>
+  <g class="ColorScheme-Highlight" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.7">
+    <line x1="8" y1="8" x2="8" y2="2.6"/>
+    <line x1="8" y1="8" x2="13" y2="5.6"/>
+    <line x1="8" y1="8" x2="12.6" y2="11.8"/>
+    <line x1="8" y1="8" x2="3.4" y2="11.8"/>
+    <line x1="8" y1="8" x2="3" y2="5.6"/>
+  </g>
+  <g class="ColorScheme-Highlight" fill="currentColor">
+    <circle cx="8" cy="2.4" r="1.5"/>
+    <circle cx="13.2" cy="5.5" r="1.5"/>
+    <circle cx="12.7" cy="12" r="1.5"/>
+    <circle cx="3.3" cy="12" r="1.5"/>
+    <circle cx="2.8" cy="5.5" r="1.5"/>
+    <circle cx="8" cy="8" r="2.35"/>
+  </g>
+</svg>

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
@@ -7,9 +8,14 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 ///
 /// Compiled with `dart compile exe` into `bin/maprisma-ai-monitor-mcp`.
 /// Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout; diagnostics go to stderr.
+/// `--bar-status` prints one read-only JSON status line for the bar applet/tray.
 Future<void> main(List<String> args) async {
   if (args.contains('--version') || args.contains('-v')) {
     stdout.writeln('$mcpServerName $mcpServerVersion');
+    return;
+  }
+  if (args.contains('--bar-status')) {
+    stdout.writeln(jsonEncode(barStatusSnapshot()));
     return;
   }
 

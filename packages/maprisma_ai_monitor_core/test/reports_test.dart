@@ -202,4 +202,59 @@ void main() {
     );
     expect(decoy.readAsStringSync(), 'keep');
   });
+
+  test('barStatusSnapshot reads active/paused/done without creating missing DB', () {
+    final configPath = defaultConfigPath(environment: env);
+    final freshDir = p.join(tempHome.path, 'bar_fresh');
+    final missing = barStatusSnapshot(dataDir: freshDir, configPath: configPath);
+    expect(missing['ok'], isTrue);
+    expect(missing['active'], 0);
+    expect(missing['paused'], 0);
+    expect(missing['done_today'], 0);
+    expect(missing['live'], isEmpty);
+    expect(Directory(freshDir).existsSync(), isFalse);
+
+    final store = makeStore();
+    addTearDown(store.close);
+    final activeWork = store.start(
+      'Draft quarterly report',
+      agent: 'Claude Code',
+      topic: 'Writing',
+    );
+    final pausedWork = store.start(
+      'Plan weekend hike',
+      agent: 'Codex',
+      topic: 'Planning',
+    );
+    store.update(workId: pausedWork['id']! as String, status: 'paused');
+    final finishedWork = store.start(
+      'Sort invoices',
+      agent: 'Gemini CLI',
+      topic: 'Finance',
+    );
+    store.finish(workId: finishedWork['id']! as String, summary: 'All sorted');
+
+    final snap = barStatusSnapshot(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    expect(snap['ok'], isTrue);
+    expect(snap['active'], 1);
+    expect(snap['paused'], 1);
+    expect(snap['done_today'], 1);
+    final live = (snap['live']! as List).cast<Map<String, Object?>>();
+    expect(live.length, 2);
+    expect(live.map((e) => e['title']), containsAll(<String>[
+      activeWork['title']! as String,
+      'Plan weekend hike',
+    ]));
+
+    // Symlinked DB file refused safely
+    final symData = Directory(p.join(tempHome.path, 'bar_sym'))..createSync();
+    final targetDb = File(p.join(dataDir, dbFileName));
+    Link(p.join(symData.path, dbFileName)).createSync(targetDb.path);
+    final bad = barStatusSnapshot(dataDir: symData.path, configPath: configPath);
+    expect(bad['ok'], isFalse);
+  });
 }
