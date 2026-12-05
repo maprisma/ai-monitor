@@ -8,6 +8,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const MAX_PREFS_BYTES: u64 = 64 * 1024;
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0x10000;
+#[cfg(not(target_arch = "aarch64"))]
 const O_NOFOLLOW: i32 = 0x20000;
 const O_NONBLOCK: i32 = 0x800;
 

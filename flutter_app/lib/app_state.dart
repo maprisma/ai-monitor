@@ -75,8 +75,10 @@ class AppState extends ChangeNotifier {
   String? confirmDeleteTopicHex;
 
   // Window visibility (agents are NEVER scanned while hidden/inactive)
-  bool _windowActive = true;
-  bool get windowActive => _windowActive;
+  bool _windowVisible = true;
+  bool _windowFocused = true;
+  bool get windowActive => _windowVisible;
+  bool get windowFocused => _windowFocused;
 
   // Data snapshots
   Map<String, Object?> today = const {'day': '', 'live': <Object?>[], 'done': <Object?>[]};
@@ -181,7 +183,7 @@ class AppState extends ChangeNotifier {
 
     _reloadWorkData(forcePageRefresh: true);
     _reloadSettingsAndTopics();
-    if (_windowActive) {
+    if (_windowFocused) {
       refreshAgents(force: true);
     }
     _lastFileStamp = _computeFileStamp();
@@ -241,15 +243,26 @@ class AppState extends ChangeNotifier {
     confirmDeleteTopicHex = null;
   }
 
-  void setWindowActive(bool active) {
-    if (_windowActive == active) return;
-    _windowActive = active;
-    if (!active) {
+  void setWindowActive(bool active) =>
+      setWindowState(visible: active, focused: active);
+
+  void setWindowState({required bool visible, required bool focused}) {
+    final effectiveFocused = visible && focused;
+    if (_windowVisible == visible && _windowFocused == effectiveFocused) return;
+    final becameVisible = !_windowVisible && visible;
+    final becameFocused = !_windowFocused && effectiveFocused;
+    _windowVisible = visible;
+    _windowFocused = effectiveFocused;
+    if (!visible) {
       clearConfirmPrompts();
     } else {
-      nowMs = DateTime.now().millisecondsSinceEpoch;
-      _onPollTick(forceReload: true);
-      refreshAgents(force: false);
+      if (becameVisible) {
+        nowMs = DateTime.now().millisecondsSinceEpoch;
+        _onPollTick(forceReload: true);
+      }
+      if (becameFocused) {
+        refreshAgents(force: false);
+      }
     }
     notifyListeners();
   }
@@ -361,13 +374,13 @@ class AppState extends ChangeNotifier {
   }
 
   void _onClockTick() {
-    if (!_windowActive || liveWorks.isEmpty) return;
+    if (!_windowVisible || liveWorks.isEmpty) return;
     nowMs = DateTime.now().millisecondsSinceEpoch;
     notifyListeners();
   }
 
   void _onPollTick({bool forceReload = false}) {
-    if (!_windowActive) return;
+    if (!_windowVisible) return;
     final now = DateTime.now();
 
     if (_store == null) {
@@ -388,8 +401,9 @@ class AppState extends ChangeNotifier {
     }
 
     var agentsRefreshed = false;
-    if (_lastAgentsDetect == null ||
-        now.difference(_lastAgentsDetect!) >= const Duration(seconds: 60)) {
+    if (_windowFocused &&
+        (_lastAgentsDetect == null ||
+            now.difference(_lastAgentsDetect!) >= const Duration(seconds: 60))) {
       refreshAgents(force: false);
       agentsRefreshed = true;
     }
@@ -512,12 +526,12 @@ class AppState extends ChangeNotifier {
     clearConfirmPrompts();
     _reloadWorkData(forcePageRefresh: true);
     _reloadSettingsAndTopics();
-    if (_windowActive) refreshAgents(force: true);
+    if (_windowFocused) refreshAgents(force: true);
     notifyListeners();
   }
 
   void refreshAgents({bool force = false}) {
-    if (!_windowActive) return;
+    if (!_windowFocused) return;
     final now = DateTime.now();
     if (!force &&
         _lastAgentsDetect != null &&

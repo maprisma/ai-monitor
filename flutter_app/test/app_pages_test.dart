@@ -126,17 +126,35 @@ void main() {
     expect(state.agentById('claude')!['connected'], isFalse);
   });
 
-  test('detectAgents is never called while window is inactive', () {
+  test('unfocused visible window keeps polling DB but never scans agent configs', () {
     final state = makeState();
     addTearDown(state.dispose);
     final initialCount = state.detectCallsCount;
     expect(initialCount, 1);
 
-    state.setWindowActive(false);
+    // Unfocused but visible (AppLifecycleState.inactive): agent scans stop, DB polling stays live.
+    state.setWindowState(visible: true, focused: false);
+    expect(state.windowActive, isTrue);
+    expect(state.windowFocused, isFalse);
     state.refreshAgents(force: true);
     expect(state.detectCallsCount, initialCount);
 
-    state.setWindowActive(true);
+    // External agent starts a work while AI Monitor is unfocused: refreshAll picks it up!
+    final ext = openStore(dataDir: dataDir, environment: env);
+    ext.start('Side-by-side task', topic: 'Coding', agent: 'Claude Code');
+    ext.close();
+    state.refreshAll();
+    expect(state.liveWorks.length, 1);
+    expect(state.detectCallsCount, initialCount);
+
+    // Hidden: both polling and agent scans stop.
+    state.setWindowState(visible: false, focused: false);
+    expect(state.windowActive, isFalse);
+    state.refreshAgents(force: true);
+    expect(state.detectCallsCount, initialCount);
+
+    // Refocused: agent scans resume.
+    state.setWindowState(visible: true, focused: true);
     state.refreshAgents(force: true);
     expect(state.detectCallsCount, initialCount + 1);
   });

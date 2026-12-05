@@ -39,7 +39,7 @@ install_desktop() {
   dst="$2"
   exec_path="$3"
   awk -v p="$exec_path" '
-    /^Exec=/ { print "Exec=" p; print "TryExec=" p; next }
+    /^Exec=/ { print "Exec=\"" p "\""; print "TryExec=" p; next }
     /^TryExec=/ { next }
     { print }
   ' "$src" > "$dst.tmp.$$"

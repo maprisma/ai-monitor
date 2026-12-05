@@ -26,3 +26,4 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 echo "Removed Maprisma AI Monitor. Your work log (~/.local/share/ai-monitor) and settings (~/.config/ai-monitor) were kept."
+echo "Note: if any AI assistants are still configured for ai-monitor, disconnect them before uninstalling (or remove the ai-monitor MCP entry from their settings)."
