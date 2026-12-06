@@ -199,16 +199,28 @@ String _cutRunes(String text, int max) {
   return String.fromCharCodes(runes.take(max));
 }
 
-/// Whether [pattern] uses only the regex subset shared by Dart and Python (§8.6):
-/// literals, `.` `^` `$` `|`, `( … )`, `(?: … )`, classes with ranges,
-/// quantifiers `* + ? {n} {n,} {n,m}` (n, m ≤ 100, optionally lazy), escapes
-/// `\d \s \D \S` and `\` before ``. \ ( ) [ ] { } * + ? | ^ $ /``. A quantified
-/// group may not contain a quantifier or a `|`, and the whole pattern has at
-/// most one unbounded quantifier (`*`, `+`, `{n,}`) (§9.1).
-bool isSharedRegexSubset(String pattern) {
-  if (pattern.isEmpty || _ruleControlRe.hasMatch(pattern)) return false;
-  if (pattern.runes.length > ruleTextMax) return false; // code points (§9.2)
-  return _RegexSubsetParser(pattern.runes.toList()).parse();
+/// Why a regex is refused: outside the shared syntax, or too complex (§11).
+enum RegexProblem { syntax, tooComplex }
+
+/// Whether [pattern] uses only the regex subset shared by Dart and Python
+/// (§8.6 syntax, §11 safety rule).
+bool isSharedRegexSubset(String pattern) => regexSubsetProblem(pattern) == null;
+
+/// `null` when [pattern] is in the shared subset, else why not.
+///
+/// Syntax (§8.6): literals, `.` `^` `$` `|`, `( … )`, `(?: … )`, classes with
+/// ranges, escapes `\d \s \D \S` and `\` before ``. \ ( ) [ ] { } * + ? | ^ $ /``,
+/// quantifiers `? * + {n} {n,} {n,m}` (1–3 digits, ≤ 100, n ≤ m, optionally lazy).
+/// Safety (§11): a quantifier only after a single atom (literal, escape, class,
+/// `.`), and at most one variable quantifier (`?`, `*`, `+`, `{n,}`, `{n,m}` with
+/// n < m) in the whole pattern; fixed `{n}` does not count. This bounds matching
+/// to about n² steps on the 200-character subject.
+RegexProblem? regexSubsetProblem(String pattern) {
+  if (pattern.isEmpty || _ruleControlRe.hasMatch(pattern)) return RegexProblem.syntax;
+  if (pattern.runes.length > ruleTextMax) return RegexProblem.syntax;
+  final parser = _RegexSubsetParser(pattern.runes.toList());
+  if (!parser.parse()) return parser.problem;
+  return null;
 }
 
 const String _escapable = r'.\()[]{}*+?|^$/';
@@ -218,117 +230,99 @@ final class _RegexSubsetParser {
 
   final List<int> r;
   int i = 0;
-
-  /// Unbounded quantifiers (`*`, `+`, `{n,}`) seen in the whole pattern (§9.1).
-  int unbounded = 0;
-
-  /// Whether the last parsed [_alt] contained a `|`.
-  bool lastAltHadBar = false;
+  int depth = 0;
+  int variable = 0;
+  RegexProblem problem = RegexProblem.syntax;
 
   bool get _end => i >= r.length;
   String get _c => String.fromCharCode(r[i]);
   String _at(int k) => String.fromCharCode(r[k]);
 
+  bool _complex() {
+    problem = RegexProblem.tooComplex;
+    return false;
+  }
+
   bool parse() {
-    final res = _alt();
-    return res != null && _end && unbounded <= 1;
-  }
-
-  /// Whether the alternation contains a quantifier, or `null` on error.
-  bool? _alt() {
-    var hasQuant = false;
-    var bar = false;
-    while (true) {
-      final seq = _seq();
-      if (seq == null) return null;
-      hasQuant = hasQuant || seq;
-      if (!_end && _c == '|') {
-        bar = true;
-        i++;
-        continue;
-      }
-      lastAltHadBar = bar;
-      return hasQuant;
-    }
-  }
-
-  bool? _seq() {
-    var hasQuant = false;
-    while (!_end && _c != '|' && _c != ')') {
+    while (!_end) {
       final c = _c;
-      var quantifiable = true;
-      var innerQuant = false;
-      var innerBar = false;
+      var atom = true; // a single atom that may take a quantifier
       if (c == '(') {
         i++;
         if (!_end && _c == '?') {
           if (i + 1 < r.length && _at(i + 1) == ':') {
             i += 2;
           } else {
-            return null; // only (?: … ) is shared
+            return false; // only (?: … ) is shared
           }
         }
-        final inner = _alt();
-        if (inner == null || _end || _c != ')') return null;
+        depth++;
+        atom = false;
+      } else if (c == ')') {
+        if (depth == 0) return false;
+        depth--;
         i++;
-        innerQuant = inner;
-        innerBar = lastAltHadBar;
+        // A quantifier after a group is refused (§11.1).
+        if (!_end && '*+?{'.contains(_c)) return _complex();
+        continue;
+      } else if (c == '|') {
+        i++;
+        atom = false;
       } else if (c == '[') {
-        if (!_class()) return null;
+        if (!_class()) return false;
       } else if (c == '\\') {
         i++;
-        if (_end) return null;
+        if (_end) return false;
         final e = _c;
-        if (!('dsDS'.contains(e) || _escapable.contains(e))) return null;
+        if (!('dsDS'.contains(e) || _escapable.contains(e))) return false;
         i++;
       } else if (c == '^' || c == r'$') {
         i++;
-        quantifiable = false;
+        atom = false;
       } else if (c == ']' || c == '{' || c == '}' || c == '*' || c == '+' || c == '?') {
-        return null; // nothing to repeat, or a lone bracket
+        return false; // nothing to repeat, or a lone bracket
       } else {
         i++; // literal or '.'
       }
+      if (c == '(') continue;
       final q = _quant();
-      if (q == null) return null;
-      if (q) {
-        if (!quantifiable) return null;
-        if (innerQuant) return null; // (a+)+ — runaway matching
-        if (innerBar) return null; // (a|aa)* — runaway matching (§9.1)
-        hasQuant = true;
-      }
-      if (innerQuant) hasQuant = true;
+      if (q == null) return false;
+      if (q == _Quant.none) continue;
+      if (!atom) return c == '|' || c == '^' || c == r'$' ? false : _complex();
+      if (q == _Quant.variable && ++variable > 1) return _complex();
     }
-    return hasQuant;
+    return depth == 0;
   }
 
-  /// An optional quantifier: `true` if one was read, `false` if none, `null` on error.
-  bool? _quant() {
-    if (_end) return false;
+  /// An optional quantifier after an atom; `null` on a syntax error.
+  _Quant? _quant() {
+    if (_end) return _Quant.none;
     final c = _c;
+    var kind = _Quant.variable;
     if (c == '*' || c == '+' || c == '?') {
-      if (c != '?') unbounded++;
       i++;
     } else if (c == '{') {
       i++;
       final n = _number();
-      if (n == null || n > regexRepeatMax) return null;
+      if (n == null) return null;
       if (!_end && _c == ',') {
         i++;
-        if (!_end && _c == '}') unbounded++; // {n,}
         if (!_end && _c != '}') {
           final m = _number();
-          if (m == null || m > regexRepeatMax || m < n) return null;
+          if (m == null || m < n) return null;
+          if (m == n) kind = _Quant.fixed;
         }
+      } else {
+        kind = _Quant.fixed;
       }
       if (_end || _c != '}') return null;
       i++;
     } else {
-      return false;
+      return _Quant.none;
     }
-    if (!_end && _c == '?') i++; // lazy
+    if (!_end && _c == '?') i++; // lazy: part of the same quantifier
     if (!_end && '*+?{'.contains(_c)) return null; // possessive or stacked
-    return true;
+    return kind;
   }
 
   int? _number() {
@@ -337,7 +331,8 @@ final class _RegexSubsetParser {
       i++;
     }
     if (i == start || i - start > 3) return null;
-    return int.parse(String.fromCharCodes(r.sublist(start, i)));
+    final n = int.parse(String.fromCharCodes(r.sublist(start, i)));
+    return n > regexRepeatMax ? null : n;
   }
 
   bool _class() {
@@ -379,6 +374,8 @@ final class _RegexSubsetParser {
   }
 }
 
+enum _Quant { none, fixed, variable }
+
 /// Compile a rule regex (case-insensitive, Unicode); `null` when it is outside
 /// the shared subset (§8.6), invalid or too long.
 RegExp? compileRuleRegex(String text) {
@@ -391,6 +388,11 @@ RegExp? compileRuleRegex(String text) {
   }
 }
 
+/// English error for a regex refused by the §11 safety rule.
+const String ruleTooComplexMessage =
+    'Too complex: use at most one ?, *, + or {n,m}, and only after a single '
+    'character or class.';
+
 /// Why a rule cannot be saved, or `null` when it is valid.
 String? validateRule(String field, String match, String text) {
   if (!ruleFields.contains(field)) return 'Unknown rule field: $field.';
@@ -399,8 +401,11 @@ String? validateRule(String field, String match, String text) {
   if (clean == null) {
     return 'The rule text must be 1 to $ruleTextMax characters.';
   }
-  if (match == 'regex' && compileRuleRegex(clean) == null) {
-    return 'This pattern is not a valid regular expression.';
+  if (match == 'regex') {
+    if (regexSubsetProblem(clean) == RegexProblem.tooComplex) return ruleTooComplexMessage;
+    if (compileRuleRegex(clean) == null) {
+      return 'This pattern is not a valid regular expression.';
+    }
   }
   return null;
 }

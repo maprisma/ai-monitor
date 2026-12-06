@@ -48,9 +48,10 @@ void main() {
       for (final bad in [r'(a+)+', r'(?:a|b*)*', 'a*+', 'a{2,101}', r'[[:alpha:]]', r'\bx', r'(?=a)', 'a{3,2}']) {
         expect(isSharedRegexSubset(bad), isFalse, reason: bad);
       }
-      for (final good in [r'(ab)+', r'a+?', r'[\d\-]', r'[a\]]', r'\/x', 'a{0,100}', 'a{5,}']) {
-        expect(isSharedRegexSubset(good), good != r'[\d\-]', reason: good);
+      for (final good in [r'a+?', r'[a\]]', r'\/x', 'a{0,100}', 'a{5,}']) {
+        expect(isSharedRegexSubset(good), isTrue, reason: good);
       }
+      expect(isSharedRegexSubset(r'[\d\-]'), isFalse);
     });
 
     test('regex subject is cut to 200 characters', () {
@@ -210,10 +211,65 @@ void main() {
       for (final bad in [r'(a|a)*b', r'(?:x|y)+', r'.*.*x', r'a+b+', r'a{1,}b*', 'a{0001}']) {
         expect(isSharedRegexSubset(bad), isFalse, reason: bad);
       }
-      for (final good in [r'(x|y)z+', r'(?:ab)+c', r'a{1,3}b*', r'^(gimp|krita)']) {
+      for (final good in [r'(x|y)z+', r'(?:ab)c+', r'a{3}b*', r'^(gimp|krita)']) {
         expect(isSharedRegexSubset(good), isTrue, reason: good);
       }
     });
+
+    test('§11 one variable quantifier, only after a single atom', () {
+      for (final bad in [
+        r'((a|aa))+b', r'(?:(?:a|aa))+b', r'((a|a)){1,30}b', r'(ab){2}', 'a?b?',
+        '${'.?' * 26}!', 'a{0,100}a{0,100}a{0,100}a{0,100}b', r'a+?b?', 'a{2,3}b{4,5}',
+      ]) {
+        expect(regexSubsetProblem(bad), RegexProblem.tooComplex, reason: bad);
+        expect(validateRule('title', 'regex', bad), ruleTooComplexMessage, reason: bad);
+      }
+      for (final good in [r'^v\d+', 'x{3}y{2}z*', '[a-z]{2,5}', 'fix(ed|es) bug', r'a\d{4}-\d{2}', 'a{2,2}b+', 'a+?']) {
+        expect(regexSubsetProblem(good), isNull, reason: good);
+      }
+      // Plain syntax errors are not reported as "too complex".
+      for (final bad in ['(', r'\w+', 'a++', 'a{3,2}', 'a{0101}', '*a']) {
+        expect(regexSubsetProblem(bad), RegexProblem.syntax, reason: bad);
+      }
+    });
+
+    test('§11 the worst accepted patterns stay fast on a 200-character subject', () {
+      final worst = [
+        r'.*.{100}.{100}!', // one * plus fixed counts
+        r'.{0,100}x{100}!',
+        r'(a|aa|aaa|aaaa).*\d{100}!',
+        r'[^!]*[a-z]{100}!',
+        r'(a|aa|aaa|aaaa|aaaaa|aaaaaa|aaaaaaa|aaaaaaaa)\d{100}.*!', // one alternation group
+      ];
+      for (final pattern in worst) {
+        expect(isSharedRegexSubset(pattern), isTrue, reason: pattern);
+        final re = compileRuleRegex(pattern)!;
+        for (final subject in ['a' * 200, 'a' * 199 + '?', ('ab' * 100)]) {
+          final watch = Stopwatch()..start();
+          for (var k = 0; k < 5; k++) {
+            re.hasMatch(subject);
+          }
+          watch.stop();
+          expect(watch.elapsedMicroseconds / 5, lessThan(50000), reason: '$pattern on ${subject.length}');
+        }
+      }
+    });
+
+    test(
+      '§11 gap: groups with | in sequence still multiply (reported, not in the spec yet)',
+      () {
+        // Accepted by §11 (no quantifier on a group, one variable quantifier),
+        // but every (a|a) doubles the paths: Dart takes ~0.9 s at 12 groups and
+        // ~7 s at 15 (78 characters) on 200 × "a". Proposed extra rule: at most
+        // one group that contains `|`.
+        final pattern = '${'(a|a)' * 15}.*!';
+        expect(isSharedRegexSubset(pattern), isTrue);
+        final watch = Stopwatch()..start();
+        compileRuleRegex(pattern)!.hasMatch('a' * 200);
+        expect(watch.elapsedMilliseconds, lessThan(50));
+      },
+      skip: 'Contract gap reported in round 5; enable once §11 limits | groups.',
+    );
 
     test('§9.4 a rule edit is refused when the rule changed in the meantime', () {
       final g = TopicGroups.defaults().copy();
