@@ -1127,6 +1127,7 @@ bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
       flags['created_container'] = true;
       flags['created_allow'] = true;
       flags['added_allow'] = List<String>.from(tools);
+      flags['reset_state'] = true;
       return '${const JsonEncoder.withIndent('  ').convert({'permissions': {'allow': tools}})}\n';
     }
     final JsonConfigDoc doc;
@@ -1141,9 +1142,11 @@ bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
       throw ConnectError(e.message);
     }
     if (doc.container == null) {
+      flags['created_file'] = false;
       flags['created_container'] = true;
       flags['created_allow'] = true;
       flags['added_allow'] = List<String>.from(tools);
+      flags['reset_state'] = true;
       return jsonInsertMember(
         text,
         doc.openI,
@@ -1155,8 +1158,11 @@ bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
       );
     }
     if (doc.entry == null) {
+      flags['created_file'] = false;
+      flags['created_container'] = false;
       flags['created_allow'] = true;
       flags['added_allow'] = List<String>.from(tools);
+      flags['reset_state'] = true;
       return jsonInsertMember(
         text,
         doc.container!.valStart,
@@ -1174,9 +1180,11 @@ bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
         "AI Monitor does not repair other apps' files.",
       );
     }
-    final missing = tools.where((t) => !rawAllow.contains(t)).toList();
+    final existingStrs = rawAllow.whereType<String>().toSet();
+    final missing = tools.where((t) => !existingStrs.contains(t)).toList();
     if (missing.isEmpty) return null;
     flags['added_allow'] = missing;
+    flags['existing_strs'] = existingStrs;
     final nextAllow = <Object?>[...rawAllow, ...missing];
     final m = doc.entry!;
     final lead = text.substring(m.leadStart, m.keyStart);
@@ -1188,18 +1196,33 @@ bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
 
   if (changed) {
     final state = data.fileState(path);
-    if (flags['created_file'] == true) state['created_file'] = true;
-    if (flags['created_container'] == true) state['created_container'] = true;
-    if (flags['created_allow'] == true) state['created_allow'] = true;
-    final prev = state['added_allow'] is List
-        ? (state['added_allow'] as List).whereType<String>().toList()
-        : <String>[];
-    final added = (flags['added_allow'] as List<String>?) ?? const <String>[];
-    final merged = <String>[...prev];
-    for (final item in added) {
-      if (!merged.contains(item)) merged.add(item);
+    if (flags['reset_state'] == true) {
+      state['created_file'] = flags['created_file'] == true;
+      state['created_container'] = flags['created_container'] == true;
+      state['created_allow'] = flags['created_allow'] == true;
+      state['added_allow'] = List<String>.from(
+        (flags['added_allow'] as List<String>?) ?? const <String>[],
+      );
+    } else {
+      final existingStrs = (flags['existing_strs'] as Set<String>?) ?? const <String>{};
+      final prev = state['added_allow'] is List
+          ? (state['added_allow'] as List)
+                .whereType<String>()
+                .where(existingStrs.contains)
+                .toList()
+          : <String>[];
+      if (prev.isEmpty) {
+        state['created_file'] = false;
+        state['created_container'] = false;
+        state['created_allow'] = false;
+      }
+      final added = (flags['added_allow'] as List<String>?) ?? const <String>[];
+      final merged = <String>[...prev];
+      for (final item in added) {
+        if (!merged.contains(item)) merged.add(item);
+      }
+      state['added_allow'] = merged.isEmpty ? null : merged;
     }
-    if (merged.isNotEmpty) state['added_allow'] = merged;
     data.setFileState(path, state);
   }
   return changed;
@@ -1210,13 +1233,9 @@ bool _removePermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
   final path = ctx.resolve(spec.permissionsConfig)!;
   final show = ctx.show(path);
   final state = data.fileState(path);
-  final Set<String> toRemove;
-  if (state['added_allow'] is List) {
-    final tracked = (state['added_allow'] as List).whereType<String>().toSet();
-    toRemove = tracked.intersection(spec.allowTools.toSet());
-  } else {
-    toRemove = spec.allowTools.toSet();
-  }
+  final rawTracked = state['added_allow'];
+  if (rawTracked is! List) return false;
+  final toRemove = rawTracked.whereType<String>().toSet().intersection(spec.allowTools.toSet());
   if (toRemove.isEmpty) return false;
 
   final changed = _editFile(path, connectMaxBytes, ctx, (text) {
@@ -1240,7 +1259,9 @@ bool _removePermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
         "AI Monitor does not repair other apps' files.",
       );
     }
-    final remaining = rawAllow.where((item) => !toRemove.contains(item)).toList();
+    final remaining = rawAllow
+        .where((item) => !(item is String && toRemove.contains(item)))
+        .toList();
     if (remaining.length == rawAllow.length) return null;
 
     final String next;
@@ -1277,13 +1298,11 @@ bool _removePermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
     return next;
   });
 
-  if (changed) {
-    state.remove('created_file');
-    state.remove('created_container');
-    state.remove('created_allow');
-    state.remove('added_allow');
-    data.setFileState(path, state);
-  }
+  state.remove('created_file');
+  state.remove('created_container');
+  state.remove('created_allow');
+  state.remove('added_allow');
+  data.setFileState(path, state);
   return changed;
 }
 
