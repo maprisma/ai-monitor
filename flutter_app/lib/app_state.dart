@@ -287,8 +287,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Leaving or opening Settings closes the group/rule editors, so a later
+  /// editor never starts in a stale edit mode (round 3, finding 1).
+  void _closeGroupEditors() {
+    editingGroupId = null;
+    editingRuleIndex = null;
+  }
+
   void setTab(MonitorTab next) {
     tab = next;
+    if (settingsOpen) _closeGroupEditors();
     settingsOpen = false;
     helpOpen = false;
     sortOpen = false;
@@ -301,6 +309,7 @@ class AppState extends ChangeNotifier {
 
   void openSettings() {
     helpOpen = false;
+    if (!settingsOpen) _closeGroupEditors();
     settingsOpen = true;
     settingsMessage = null;
     topicMessage = null;
@@ -311,6 +320,7 @@ class AppState extends ChangeNotifier {
   }
 
   void openHelp() {
+    if (settingsOpen) _closeGroupEditors();
     settingsOpen = false;
     helpOpen = true;
     clearConfirmPrompts();
@@ -344,6 +354,7 @@ class AppState extends ChangeNotifier {
         return true;
       }
       settingsOpen = false;
+      _closeGroupEditors();
       clearConfirmPrompts();
       notifyListeners();
       return true;
@@ -1055,6 +1066,7 @@ class AppState extends ChangeNotifier {
   bool _updateGroups(
     void Function(TopicGroups g) change, {
     String? message,
+    void Function()? onSaved,
   }) {
     try {
       topicGroups = updateTopicGroups(
@@ -1062,6 +1074,8 @@ class AppState extends ChangeNotifier {
         configPath: _configPath,
         environment: _environment,
       );
+      // Runs only after a successful write, before the reload re-checks state.
+      onSaved?.call();
       groupError = false;
       groupMessage = message ?? i18n.tr('settingsSaved');
       _afterGroupsChanged();
@@ -1195,15 +1209,17 @@ class AppState extends ChangeNotifier {
 
   void removeRule(String id, int index) {
     // Never leave the editor pointing at a removed or shifted rule (finding a).
-    // Adjusted before the write, because the reload after it re-checks the index.
-    final before = editingRuleIndex;
-    if (editingGroupId == id && before != null) {
-      editingRuleIndex = before == index ? null : (before > index ? before - 1 : before);
-    }
-    if (!_updateGroups((g) => g.removeRule(id, index))) {
-      editingRuleIndex = before;
-      notifyListeners();
-    }
+    // Changed only after a successful write: a failed write keeps the edit as
+    // it is (round 3, finding 2).
+    _updateGroups(
+      (g) => g.removeRule(id, index),
+      onSaved: () {
+        final before = editingRuleIndex;
+        if (editingGroupId == id && before != null) {
+          editingRuleIndex = before == index ? null : (before > index ? before - 1 : before);
+        }
+      },
+    );
   }
 
   /// Start editing rule [index] of group [id] in its editor.

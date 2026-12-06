@@ -276,6 +276,14 @@ class _GroupEditorState extends State<_GroupEditor> {
   void initState() {
     super.initState();
     _seenIndex = _editIndex;
+    // An editor that mounts in edit mode shows that rule (round 3, finding 1).
+    final idx = _editIndex;
+    final rules = widget.group.rules;
+    if (idx != null && idx < rules.length) {
+      _field = rules[idx].field;
+      _match = rules[idx].match;
+      _ruleText.text = rules[idx].text;
+    }
     widget.state.addListener(_onState);
   }
 

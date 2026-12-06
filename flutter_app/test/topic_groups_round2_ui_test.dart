@@ -128,6 +128,80 @@ void main() {
     expect(state.topicGroups.byId('mail')!.rules.last.text, 'third');
   });
 
+  for (final leave in ['tab', 'help', 'esc']) {
+    testWidgets('round 3 finding 1: leaving Settings ($leave) ends rule edit mode', (tester) async {
+      seed();
+      final state = makeState();
+      addTearDown(state.dispose);
+      await pumpApp(tester, state);
+      state.openSettings();
+      state.toggleGroupEditor('mail');
+      await tester.pumpAndSettle();
+      final before = state.topicGroups.byId('mail')!.rules.map((r) => r.text).toList();
+      await tapKey(tester, 'rule-edit-mail-0');
+      expect(state.editingRuleIndex, 0);
+
+      switch (leave) {
+        case 'tab':
+          state.setTab(MonitorTab.history);
+        case 'help':
+          state.openHelp();
+        default:
+          // Esc steps out: rule edit, editor, then Settings.
+          state.goBack();
+          state.goBack();
+          state.goBack();
+          expect(state.settingsOpen, isFalse);
+      }
+      await tester.pumpAndSettle();
+      state.openSettings();
+      state.toggleGroupEditor('mail');
+      await tester.pumpAndSettle();
+      expect(state.editingRuleIndex, isNull);
+      expect(find.byKey(const ValueKey('rule-cancel-mail')), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('rule-text-mail')), 'brand new');
+      await tapKey(tester, 'rule-save-mail');
+      final after = state.topicGroups.byId('mail')!.rules.map((r) => r.text).toList();
+      expect(after, [...before, 'brand new']);
+    });
+  }
+
+  testWidgets('round 3 finding 1: an editor that opens in edit mode shows the rule', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.startRuleEdit('mail', 0);
+    await tester.pumpAndSettle();
+    final rule = state.topicGroups.byId('mail')!.rules.first;
+    expect(ruleText(tester, 'mail'), rule.text);
+  });
+
+  testWidgets('round 3 finding 2: a failed rule removal keeps the edit', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'rule-edit-mail-0');
+    final text = ruleText(tester, 'mail');
+    expect(text, isNotEmpty);
+
+    // Make the write fail: other accounts could change the settings folder.
+    final folder = p.dirname(defaultConfigPath(environment: env));
+    Directory(folder).createSync(recursive: true);
+    Process.runSync('chmod', ['0702', folder]);
+    addTearDown(() => Process.runSync('chmod', ['0700', folder]));
+    await tapKey(tester, 'rule-remove-mail-0');
+    expect(state.groupError, isTrue);
+    expect(state.editingRuleIndex, 0);
+    expect(ruleText(tester, 'mail'), text);
+    expect(find.byKey(const ValueKey('rule-cancel-mail')), findsOneWidget);
+  });
+
   testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
     seed();
     final state = makeState();
