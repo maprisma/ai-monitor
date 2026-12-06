@@ -867,44 +867,54 @@ class _TrendCard extends StatelessWidget {
               key: const ValueKey('stats-period-vs-last-title'),
             ),
             const SizedBox(height: 10),
-              for (final row in rows)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: GroupLabel(
-                          state: state,
-                          id: (row['group'] ?? uncategorisedGroupId).toString(),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      Text(
-                        i18n.formatDuration((row['seconds'] as num?)?.toInt() ?? 0),
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                      const SizedBox(width: 10),
-                      SizedBox(
-                        width: 110,
-                        child: Text(
-                          () {
-                            final delta = (row['delta_seconds'] as num?)?.toInt() ?? 0;
-                            if (delta.abs() < 60) return i18n.tr('trendSame');
-                            return i18n.tr(delta > 0 ? 'trendMore' : 'trendLess', [
-                              i18n.formatDuration(delta.abs()),
-                            ]);
-                          }(),
-                          textAlign: TextAlign.end,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: ((row['delta_seconds'] as num?)?.toInt() ?? 0) >= 60
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+            // No works in either window (e.g. "all" with nothing in the last
+            // 60 days): a muted line instead of an empty card.
+            if (rows.isEmpty)
+              Text(
+                i18n.tr('noStats'),
+                key: const ValueKey('stats-period-vs-last-empty'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
+              ),
+            for (final row in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GroupLabel(
+                        state: state,
+                        id: (row['group'] ?? uncategorisedGroupId).toString(),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    Text(
+                      i18n.formatDuration((row['seconds'] as num?)?.toInt() ?? 0),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 110,
+                      child: Text(
+                        () {
+                          final delta = (row['delta_seconds'] as num?)?.toInt() ?? 0;
+                          if (delta.abs() < 60) return i18n.tr('trendSame');
+                          return i18n.tr(delta > 0 ? 'trendMore' : 'trendLess', [
+                            i18n.formatDuration(delta.abs()),
+                          ]);
+                        }(),
+                        textAlign: TextAlign.end,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: ((row['delta_seconds'] as num?)?.toInt() ?? 0) >= 60
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

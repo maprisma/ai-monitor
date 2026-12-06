@@ -332,6 +332,28 @@ void main() {
     expect(state.editingRuleIndex, isNull);
   });
 
+  testWidgets('§10: Stats "all" with nothing in the last 60 days shows a muted line', (tester) async {
+    final s = openStore(dataDir: dataDir, environment: env);
+    final old = DateTime.now().toUtc().subtract(const Duration(days: 100)).toIso8601String();
+    s.log('Old mail', 'Done.', topic: 'Email', agent: 'Claude Code', startedAt: old, durationMinutes: 6);
+    s.close();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.setTab(MonitorTab.stats);
+    state.setStatsPeriod('all');
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('stats-period-vs-last'));
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    expect(state.statsData['group_trend'], isEmpty);
+    expect(
+      find.descendant(of: card, matching: find.byKey(const ValueKey('stats-period-vs-last-empty'))),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: card, matching: find.text('No finished tasks in this time yet.')), findsOneWidget);
+  });
+
   testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
     seed();
     final state = makeState();
