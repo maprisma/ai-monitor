@@ -446,8 +446,12 @@ String? isoWeekOf(String day) {
 /// (`[{week, active_seconds, by_group}]`, ISO weeks, oldest first),
 /// `group_agent` (`[{group, agent, works, active_seconds, cost_usd}]`),
 /// `group_trend` (`[{group, seconds, previous_seconds, delta_seconds}]`, this
-/// period vs the previous period of the same length; empty for `"all"`), and
+/// period vs the previous period of the same length; for `"all"` the last
+/// [allTrendDays] days vs the [allTrendDays] days before, task 07 §10), and
 /// `groups` (display info of every group in order, Uncategorised last).
+/// Window of `group_trend` for the range `"all"` (task 07 §10).
+const int allTrendDays = 30;
+
 Map<String, Object?> statsReport(
   Store store, {
   Object? period = '7d',
@@ -525,6 +529,15 @@ Map<String, Object?> statsReport(
     rollupRows: rollupRows,
   );
   final groupExtras = _groupExtras(rollupRows, groupsCfg, hasPrevious: days != null);
+  // §10: for "all", "This period vs last" compares the last 30 days (same day
+  // boundaries as the 30-day range) with the 30 days before.
+  final trend = days != null
+      ? groupExtras.trend
+      : _groupExtras(
+          store.rollup(days: allTrendDays * 2, splitDays: allTrendDays, group: group),
+          groupsCfg,
+          hasPrevious: true,
+        ).trend;
 
   final rawBilling = (repAgent['by_billing'] as List? ?? const []).take(20);
   final byBilling = <Map<String, Object?>>[];
@@ -572,7 +585,7 @@ Map<String, Object?> statsReport(
     'daily': daily,
     'group_weekly': groupExtras.weekly,
     'group_agent': groupExtras.agent,
-    'group_trend': groupExtras.trend,
+    'group_trend': trend,
     'groups': groupInfos,
   };
 }

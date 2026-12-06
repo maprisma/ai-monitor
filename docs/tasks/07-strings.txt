@@ -104,3 +104,7 @@ Round 2 (§8.3, §8.12), appended at the end of strings/aim/<lang>.py:
 helpSaveFilters = Save and Save as CSV on History both use what the view shows: the chosen range, topic, agent and group. CSV lists every task of the range, oldest first.
 groupsNewerVersion = These topic groups were made by a newer version of AI Monitor. They are used as they are, but can only be changed after Reset to default grouping.
 (Existing key reused: cancel — the new Cancel button in rule edit mode.)
+
+§10 (Stats "all": This period vs last), appended at the end of strings/aim/<lang>.py:
+periodVsLastWindow = This period vs last (last {0} days)   ({0} = 30; card title for the range "all")
+(periodVsLastNone is no longer used by Maprisma AI Monitor; kept in the catalog.)

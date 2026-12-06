@@ -298,7 +298,11 @@ void main() {
       expect((onlyMail['by_group'] as List).single, containsPair('id', 'mail'));
       expect((onlyMail['filters'] as Map)['group'], 'mail');
 
-      expect(statsReport(store, period: 'all')['group_trend'], isEmpty);
+      // §10: "all" compares the last 30 days with the 30 before, like "30d".
+      expect(
+        statsReport(store, period: 'all')['group_trend'],
+        statsReport(store, period: '30d')['group_trend'],
+      );
       expect(isoWeekOf('2026-01-01'), '2026-W01');
       expect(isoWeekOf('2027-01-01'), '2026-W53');
       expect(isoWeekOf('2024-12-30'), '2025-W01');

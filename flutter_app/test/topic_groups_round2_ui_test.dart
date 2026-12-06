@@ -257,6 +257,34 @@ void main() {
     expect(find.byKey(const ValueKey('group-editor-mail')), findsNothing);
   });
 
+  testWidgets('§10: Stats "all" shows This period vs last for the last 30 days', (tester) async {
+    final s = openStore(dataDir: dataDir, environment: env);
+    final ago40 = DateTime.now().toUtc().subtract(const Duration(days: 40)).toIso8601String();
+    s.log('Old mail', 'Done.', topic: 'Email', agent: 'Claude Code', startedAt: ago40, durationMinutes: 6);
+    s.log('Fix the site', 'Done.', topic: 'Website', agent: 'Claude Code', durationMinutes: 30);
+    s.close();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.setTab(MonitorTab.stats);
+    state.setStatsPeriod('all');
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('stats-period-vs-last'));
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    expect(find.text('This period vs last (last 30 days)'), findsOneWidget);
+    expect(find.textContaining('no earlier period'), findsNothing);
+    expect(
+      find.descendant(of: card, matching: find.text('Mail & Office')),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: card, matching: find.text('Vibe coding')), findsOneWidget);
+
+    state.setStatsPeriod('30d');
+    await tester.pumpAndSettle();
+    expect(find.text('This period vs last'), findsOneWidget);
+  });
+
   testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
     seed();
     final state = makeState();

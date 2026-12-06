@@ -79,7 +79,8 @@ class StatsPage extends StatelessWidget {
         final trendCard = _TrendCard(
           rows: trend,
           state: state,
-          available: state.statsPeriod != 'all',
+          // §10: "all" compares the last 30 days with the 30 before.
+          windowDays: state.statsPeriod == 'all' ? allTrendDays : null,
         );
         final groupAgentCard = _GroupAgentCard(rows: groupAgent, state: state);
         final billingCard = _BillingBreakdownCard(
@@ -595,7 +596,7 @@ class _BillingBreakdownCard extends StatelessWidget {
 }
 
 class _CardTitle extends StatelessWidget {
-  const _CardTitle(this.text);
+  const _CardTitle(this.text, {super.key});
 
   final String text;
 
@@ -840,11 +841,13 @@ class _WeeklyGroupsCard extends StatelessWidget {
 
 /// "This period vs last": time per group now and in the period before.
 class _TrendCard extends StatelessWidget {
-  const _TrendCard({required this.rows, required this.state, required this.available});
+  const _TrendCard({required this.rows, required this.state, this.windowDays});
 
   final List<Map<String, Object?>> rows;
   final AppState state;
-  final bool available;
+
+  /// Set for the range "all": the card names the compared window.
+  final int? windowDays;
 
   @override
   Widget build(BuildContext context) {
@@ -857,16 +860,13 @@ class _TrendCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _CardTitle(i18n.tr('periodVsLast')),
+            _CardTitle(
+              windowDays == null
+                  ? i18n.tr('periodVsLast')
+                  : i18n.tr('periodVsLastWindow', [windowDays!]),
+              key: const ValueKey('stats-period-vs-last-title'),
+            ),
             const SizedBox(height: 10),
-            if (!available)
-              Text(
-                i18n.tr('periodVsLastNone'),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              )
-            else
               for (final row in rows)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 3),

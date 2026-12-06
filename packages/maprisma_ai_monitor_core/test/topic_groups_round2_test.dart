@@ -413,6 +413,32 @@ void main() {
       expect(rows.first[outcomeCol], 'done');
     });
 
+    test('§10 Stats "all": last 30 days vs the 30 before, group filter applies', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      String ago(int days) => DateTime.fromMillisecondsSinceEpoch(
+        (clockNow - days * 86400) * 1000,
+        isUtc: true,
+      ).toIso8601String();
+      store.log('Now code', 'S', topic: 'Website', agent: 'claude', durationMinutes: 10, startedAt: ago(2));
+      store.log('Old code', 'S', topic: 'Website', agent: 'claude', durationMinutes: 4, startedAt: ago(45));
+      store.log('Old mail', 'S', topic: 'Email', agent: 'claude', durationMinutes: 3, startedAt: ago(40));
+      store.log('Ancient', 'S', topic: 'Website', agent: 'claude', durationMinutes: 60, startedAt: ago(200));
+
+      final all = (statsReport(store, period: 'all')['group_trend'] as List).cast<Map>();
+      expect(all, isNotEmpty);
+      expect(all, statsReport(store, period: '30d')['group_trend']);
+      final coding = all.firstWhere((r) => r['group'] == 'coding');
+      expect(coding['seconds'], 600);
+      expect(coding['previous_seconds'], 240); // the 200-day-old work is not counted
+      expect(coding['delta_seconds'], 360);
+      expect(all.map((r) => r['group']), ['coding', 'mail']);
+
+      final mailOnly = (statsReport(store, period: 'all', group: 'mail')['group_trend'] as List).cast<Map>();
+      expect(mailOnly.single['group'], 'mail');
+      expect(mailOnly.single['previous_seconds'], 180);
+    });
+
     test('§8.16 the matcher is built once per config content', () {
       final resolver = TopicGroupResolver();
       final cfg = <String, Object?>{
