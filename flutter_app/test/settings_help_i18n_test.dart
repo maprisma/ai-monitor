@@ -193,6 +193,8 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text(aiMonitorTranslations['de']!['help']!), findsAtLeastNWidgets(1));
     expect(find.text(aiMonitorTranslations['de']!['helpStartTitle']!), findsOneWidget);
+    expect(find.text(aiMonitorTranslations['de']!['helpGroupsTitle']!), findsOneWidget);
+    expect(find.text(aiMonitorTranslations['de']!['helpGroupsStats']!), findsOneWidget);
   });
 
   test('B1: readHistoryHint and readHistoryConfirmHint cover all exposed fields in 8 languages', () {

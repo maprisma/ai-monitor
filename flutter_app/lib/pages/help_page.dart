@@ -5,7 +5,8 @@ import '../app_state.dart';
 
 /// Built-in 8-language Help page for non-technical users: 3-step start,
 /// what is recorded, privacy/topics/read-back, numbers/billing, pages,
-/// manual agents, disconnecting & Undo, and troubleshooting.
+/// topic groups & custom reporting, manual agents, disconnecting & Undo,
+/// and troubleshooting.
 class MonitorHelpPage extends StatelessWidget {
   const MonitorHelpPage({super.key, required this.state});
 
@@ -64,9 +65,17 @@ class MonitorHelpPage extends StatelessWidget {
             i18n.tr('helpReadToday'),
             i18n.tr('helpReadHistory'),
             i18n.tr('helpReadStats'),
-            i18n.tr('helpGroups'),
-            i18n.tr('helpSaveFilters'),
             i18n.tr('helpKeys'),
+          ],
+        ),
+        _HelpCard(
+          title: i18n.tr('helpGroupsTitle'),
+          paragraphs: [
+            i18n.tr('helpGroupsWhat'),
+            i18n.tr('helpGroupsManage'),
+            i18n.tr('helpGroupsSort'),
+            i18n.tr('helpGroupsStats'),
+            i18n.tr('helpGroupsExport'),
           ],
         ),
         _HelpCard(
