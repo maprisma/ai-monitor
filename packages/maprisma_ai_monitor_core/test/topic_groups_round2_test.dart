@@ -241,6 +241,9 @@ void main() {
         r'[^!]*[a-z]{100}!',
         r'[\s\S]*[\s\S]{100}!',
         r'.{0,100}!',
+        // (?:a|a).*.{99}! (k = 2 at the §11.7 limit) is accepted too, but takes
+        // ~33 ms JIT / ~40 ms compiled here: too close to 50 ms to time reliably.
+        r'a|b.*.{99}!',
       ];
       for (final pattern in worst) {
         expect(isSharedRegexSubset(pattern), isTrue, reason: pattern);
@@ -273,20 +276,23 @@ void main() {
     );
 
     test(
-      '§11 gap: a wide alternation group times a long brace count (reported)',
+      '§11.7: alternatives × (brace total + 1) ≤ 200',
       () {
-        // Accepted by §11.1–11.6, but in Dart the cost grows with
-        // branches × brace total: ~0.35 s JIT / ~0.48 s AOT here on 200 × "a"
-        // (Python: a few ms). Proposed: branches of the | group × (brace
-        // total + 1) ≤ 200.
-        final pattern = '(?:${List.filled(32, 'a').join('|')}).*.{50}!';
-        expect(isSharedRegexSubset(pattern), isTrue);
-        final re = compileRuleRegex(pattern)!;
-        final watch = Stopwatch()..start();
-        re.hasMatch('a' * 200);
-        expect(watch.elapsedMilliseconds, lessThan(50));
+        // Was accepted before §11.7: ~0.35 s JIT / ~0.48 s AOT on 200 × "a".
+        for (final bad in [
+          '(?:${List.filled(32, 'a').join('|')}).*.{50}!',
+          '(?:a|b|c).*.{99}!',
+          'a|b|c|(?:d|e).{40}',
+          'a|b(?:c|d).{50}',
+          '${List.filled(30, 'x').join('|')}.{6}',
+        ]) {
+          expect(regexSubsetProblem(bad), RegexProblem.tooComplex, reason: bad);
+          expect(validateRule('title', 'regex', bad), ruleTooComplexMessage, reason: bad);
+        }
+        for (final good in ['(?:a|a).*.{99}!', 'photo|image|picture', 'a|(?:c|d).{48}', '${List.filled(30, 'x').join('|')}.{5}']) {
+          expect(regexSubsetProblem(good), isNull, reason: good);
+        }
       },
-      skip: 'Contract gap reported in round 6; enable once §11 bounds it.',
     );
 
     test('§9.4 a rule edit is refused when the rule changed in the meantime', () {
