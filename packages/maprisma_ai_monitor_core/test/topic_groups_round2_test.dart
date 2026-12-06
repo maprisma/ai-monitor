@@ -227,6 +227,12 @@ void main() {
       for (final good in [r'^v\d+', 'x{3}y{2}z*', '[a-z]{2,5}', 'fix(ed|es) bug', r'a\d{4}-\d{2}', 'a{2,2}b+', 'a+?']) {
         expect(regexSubsetProblem(good), isNull, reason: good);
       }
+      // Invalid syntax is "not valid" even when a §11 rule is also broken:
+      // the syntax scan finishes before "too complex" is reported.
+      for (final bad in ['(a){', '(a){3,2}', '(a)++', '((a)+', 'a+b+(', '(a)*)', '(a){0101}', '(a|b)(c|d)(']) {
+        expect(regexSubsetProblem(bad), RegexProblem.syntax, reason: bad);
+        expect(validateRule('title', 'regex', bad), isNot(ruleTooComplexMessage), reason: bad);
+      }
       // Plain syntax errors are not reported as "too complex".
       for (final bad in ['(', r'\w+', 'a++', 'a{3,2}', 'a{0101}', '*a']) {
         expect(regexSubsetProblem(bad), RegexProblem.syntax, reason: bad);

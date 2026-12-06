@@ -254,10 +254,9 @@ final class _RegexSubsetParser {
   String get _c => String.fromCharCode(r[i]);
   String _at(int k) => String.fromCharCode(r[k]);
 
-  bool _complex() {
-    problem = RegexProblem.tooComplex;
-    return false;
-  }
+  /// Set when a §11 safety rule is broken; reported only after the whole
+  /// pattern passed the syntax scan, so invalid patterns stay "not valid".
+  bool complex = false;
 
   bool parse() {
     while (!_end) {
@@ -280,12 +279,14 @@ final class _RegexSubsetParser {
         depth--;
         final bars = _groupBars.removeLast();
         if (bars > 0) {
-          if (++barGroups > 1) return _complex();
+          if (++barGroups > 1) complex = true;
           groupAlternatives = bars + 1;
         }
         i++;
-        // A quantifier after a group is refused (§11.1).
-        if (!_end && '*+?{'.contains(_c)) return _complex();
+        // A quantifier after a group is refused (§11.1), once it is valid syntax.
+        final q = _quant();
+        if (q == null) return false;
+        if (q != _Quant.none) complex = true;
         continue;
       } else if (c == '|') {
         if (_groupBars.isNotEmpty) {
@@ -315,15 +316,16 @@ final class _RegexSubsetParser {
       final q = _quant();
       if (q == null) return false;
       if (q == _Quant.none) continue;
-      if (!atom) return c == '|' || c == '^' || c == r'$' ? false : _complex();
-      if (q == _Quant.variable && ++variable > 1) return _complex();
-      if (braceTotal > regexRepeatMax) return _complex(); // §11.6
+      if (!atom) return false; // a quantifier after |, ^ or $
+      if (q == _Quant.variable && ++variable > 1) complex = true;
     }
     if (depth != 0) return false;
+    if (braceTotal > regexRepeatMax) complex = true; // §11.6
     // §11.7: alternatives × (brace total + 1) ≤ 200.
     final k = (topBars + 1) * groupAlternatives;
-    if (k * (braceTotal + 1) > regexWorkMax) return _complex();
-    return true;
+    if (k * (braceTotal + 1) > regexWorkMax) complex = true;
+    if (complex) problem = RegexProblem.tooComplex;
+    return !complex;
   }
 
   /// An optional quantifier after an atom; `null` on a syntax error.
