@@ -36,12 +36,24 @@ const String ruleStartMarker = '<!-- ai-monitor:start -->';
 const String ruleEndMarker = '<!-- ai-monitor:end -->';
 const String ruleBodyText =
     '## AI Monitor\n'
-    'When you begin a real task of any kind (writing, research, planning, learning, coding, '
-    '...), call the `work_start` tool of the `ai-monitor` MCP server with a short, plain title '
-    'and a topic of one or two words. When the task is done, call `work_finish` with a short '
-    "summary in simple words, in the user's language, that anyone can follow. Never put code, "
-    "secrets, passwords, private details or the user's prompts into titles, notes or summaries.";
+    'Always log every task (writing, research, checks, planning, learning, coding, ...) with '
+    'the `ai-monitor` MCP server \u2014 only skip trivial one-line greetings. If the `ai-monitor` '
+    'MCP tools are deferred or lazy-loaded, load them first (e.g. via tool search). Call '
+    '`work_start` at the start with a short, plain title and a one- or two-word topic, and '
+    "call `work_finish` when done with a short plain-language summary in the user's language "
+    '(or `work_log` once for a brief completed task). Never put code, file paths, secrets, '
+    "passwords, private details or the user's prompts into titles, notes or summaries.";
 const String ruleBlockText = '$ruleStartMarker\n$ruleBodyText\n$ruleEndMarker';
+
+/// Write-only AI Monitor tools pre-allowed in Claude Code's user settings so
+/// Claude can log work without prompting on every task (read tools are never
+/// pre-allowed here).
+const List<String> claudeWriteAllowTools = <String>[
+  'mcp__ai-monitor__work_start',
+  'mcp__ai-monitor__work_update',
+  'mcp__ai-monitor__work_finish',
+  'mcp__ai-monitor__work_log',
+];
 
 const int connectMaxBytes = 1024 * 1024;
 const int claudeMaxBytes = 8 * 1024 * 1024;
@@ -84,6 +96,8 @@ final class _AgentSpec {
     required this.style,
     required this.rule,
     required this.maxBytes,
+    this.permissionsConfig,
+    this.allowTools = const <String>[],
   });
 
   final String id;
@@ -96,6 +110,8 @@ final class _AgentSpec {
   final String style; // 'claude' | 'plain' | 'opencode' | 'copilot' | 'toml' | 'yaml'
   final _PathRef? rule;
   final int maxBytes;
+  final _PathRef? permissionsConfig;
+  final List<String> allowTools;
 }
 
 const List<_AgentSpec> _agentSpecs = <_AgentSpec>[
@@ -110,6 +126,8 @@ const List<_AgentSpec> _agentSpecs = <_AgentSpec>[
     style: 'claude',
     rule: _PathRef(_PathBase.home, '.claude/CLAUDE.md'),
     maxBytes: claudeMaxBytes,
+    permissionsConfig: _PathRef(_PathBase.home, '.claude/settings.json'),
+    allowTools: claudeWriteAllowTools,
   ),
   _AgentSpec(
     id: 'agy',
@@ -1095,6 +1113,180 @@ bool _removeRule(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
   return changed;
 }
 
+bool _addPermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
+  if (spec.permissionsConfig == null || spec.allowTools.isEmpty) return false;
+  final path = ctx.resolve(spec.permissionsConfig)!;
+  final show = ctx.show(path);
+  final tools = spec.allowTools;
+  final flags = <String, Object?>{};
+
+  final changed = _editFile(path, connectMaxBytes, ctx, (text) {
+    flags.clear();
+    if (text == null || text.trim().isEmpty) {
+      flags['created_file'] = text == null;
+      flags['created_container'] = true;
+      flags['created_allow'] = true;
+      flags['added_allow'] = List<String>.from(tools);
+      return '${const JsonEncoder.withIndent('  ').convert({'permissions': {'allow': tools}})}\n';
+    }
+    final JsonConfigDoc doc;
+    try {
+      doc = JsonConfigDoc.parse(
+        text,
+        containerKey: 'permissions',
+        entryKey: 'allow',
+        displayPath: show,
+      );
+    } on JsonSpanError catch (e) {
+      throw ConnectError(e.message);
+    }
+    if (doc.container == null) {
+      flags['created_container'] = true;
+      flags['created_allow'] = true;
+      flags['added_allow'] = List<String>.from(tools);
+      return jsonInsertMember(
+        text,
+        doc.openI,
+        doc.top,
+        doc.closeI,
+        'permissions',
+        {'allow': tools},
+        doc.unit,
+      );
+    }
+    if (doc.entry == null) {
+      flags['created_allow'] = true;
+      flags['added_allow'] = List<String>.from(tools);
+      return jsonInsertMember(
+        text,
+        doc.container!.valStart,
+        doc.inner!,
+        doc.innerClose!,
+        'allow',
+        tools,
+        doc.unit,
+      );
+    }
+    final rawAllow = doc.entryValue;
+    if (rawAllow is! List) {
+      throw ConnectError(
+        '"permissions.allow" in $show is not a JSON list. '
+        "AI Monitor does not repair other apps' files.",
+      );
+    }
+    final missing = tools.where((t) => !rawAllow.contains(t)).toList();
+    if (missing.isEmpty) return null;
+    flags['added_allow'] = missing;
+    final nextAllow = <Object?>[...rawAllow, ...missing];
+    final m = doc.entry!;
+    final lead = text.substring(m.leadStart, m.keyStart);
+    final unit = lead.contains('\n') ? (doc.unit ?? '  ') : null;
+    return '${text.substring(0, m.valStart)}'
+        '${jsonFormatValue(nextAllow, unit, jsonLineIndent(text, m.keyStart))}'
+        '${text.substring(m.valEnd)}';
+  });
+
+  if (changed) {
+    final state = data.fileState(path);
+    if (flags['created_file'] == true) state['created_file'] = true;
+    if (flags['created_container'] == true) state['created_container'] = true;
+    if (flags['created_allow'] == true) state['created_allow'] = true;
+    final prev = state['added_allow'] is List
+        ? (state['added_allow'] as List).whereType<String>().toList()
+        : <String>[];
+    final added = (flags['added_allow'] as List<String>?) ?? const <String>[];
+    final merged = <String>[...prev];
+    for (final item in added) {
+      if (!merged.contains(item)) merged.add(item);
+    }
+    if (merged.isNotEmpty) state['added_allow'] = merged;
+    data.setFileState(path, state);
+  }
+  return changed;
+}
+
+bool _removePermissions(_AgentSpec spec, _Ctx ctx, _ConnectData data) {
+  if (spec.permissionsConfig == null || spec.allowTools.isEmpty) return false;
+  final path = ctx.resolve(spec.permissionsConfig)!;
+  final show = ctx.show(path);
+  final state = data.fileState(path);
+  final Set<String> toRemove;
+  if (state['added_allow'] is List) {
+    final tracked = (state['added_allow'] as List).whereType<String>().toSet();
+    toRemove = tracked.intersection(spec.allowTools.toSet());
+  } else {
+    toRemove = spec.allowTools.toSet();
+  }
+  if (toRemove.isEmpty) return false;
+
+  final changed = _editFile(path, connectMaxBytes, ctx, (text) {
+    if (text == null || text.trim().isEmpty) return null;
+    final JsonConfigDoc doc;
+    try {
+      doc = JsonConfigDoc.parse(
+        text,
+        containerKey: 'permissions',
+        entryKey: 'allow',
+        displayPath: show,
+      );
+    } on JsonSpanError catch (e) {
+      throw ConnectError(e.message);
+    }
+    if (doc.entry == null) return null;
+    final rawAllow = doc.entryValue;
+    if (rawAllow is! List) {
+      throw ConnectError(
+        '"permissions.allow" in $show is not a JSON list. '
+        "AI Monitor does not repair other apps' files.",
+      );
+    }
+    final remaining = rawAllow.where((item) => !toRemove.contains(item)).toList();
+    if (remaining.length == rawAllow.length) return null;
+
+    final String next;
+    if (remaining.isEmpty && state['created_allow'] == true) {
+      if (state['created_container'] == true && doc.inner!.length == 1) {
+        final j = doc.top.indexOf(doc.container!);
+        next = jsonRemoveMember(text, doc.openI, doc.top, doc.closeI, j);
+      } else {
+        final j = doc.inner!.indexOf(doc.entry!);
+        next = jsonRemoveMember(
+          text,
+          doc.container!.valStart,
+          doc.inner!,
+          doc.innerClose!,
+          j,
+        );
+      }
+    } else {
+      final m = doc.entry!;
+      final lead = text.substring(m.leadStart, m.keyStart);
+      final unit = lead.contains('\n') ? (doc.unit ?? '  ') : null;
+      next = '${text.substring(0, m.valStart)}'
+          '${jsonFormatValue(remaining, unit, jsonLineIndent(text, m.keyStart))}'
+          '${text.substring(m.valEnd)}';
+    }
+    if (state['created_file'] == true) {
+      try {
+        final parsed = jsonDecode(next);
+        if (parsed is Map && parsed.isEmpty) return _deleteSentinel;
+      } on Object {
+        // Leave file if not an empty JSON object.
+      }
+    }
+    return next;
+  });
+
+  if (changed) {
+    state.remove('created_file');
+    state.remove('created_container');
+    state.remove('created_allow');
+    state.remove('added_allow');
+    data.setFileState(path, state);
+  }
+  return changed;
+}
+
 // ------------------------------------------------------------------ Inspection
 
 bool _isInstalled(_AgentSpec spec, _Ctx ctx) {
@@ -1255,6 +1447,7 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
 ({
   bool entryChanged,
   bool ruleChanged,
+  bool permsChanged,
   String? prevEntryJson,
   ConnectError? error,
   String? warning,
@@ -1264,8 +1457,10 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   _ConnectData data, {
   bool addEntry = false,
   bool addRule = false,
+  bool addPerms = false,
   bool removeEntry = false,
   bool removeRule = false,
+  bool removePerms = false,
   bool switchToApp = false,
   Map<String, Object?>? entryOverride,
 }) {
@@ -1275,6 +1470,7 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
     );
   }
   final hasRule = spec.rule != null;
+  final hasPerms = spec.permissionsConfig != null && spec.allowTools.isNotEmpty;
   if (addRule && hasRule) {
     // Check rule file BEFORE touching the MCP entry so a bad rule file stops cleanly.
     final rulePath = ctx.resolve(spec.rule)!;
@@ -1283,9 +1479,10 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   }
   var entryChanged = false;
   var ruleChanged = false;
+  var permsChanged = false;
   String? prevEntryJson;
   ConnectError? error;
-  String? warning;
+  final warnings = <String>[];
 
   if (addEntry) {
     final added = _addEntry(
@@ -1314,18 +1511,39 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
     try {
       ruleChanged = _removeRule(spec, ctx, data);
     } on ConnectError catch (e) {
-      warning =
-          'The AI Monitor rule block was not removed: ${e.message} You can delete it by hand '
-          '(the lines from the AI Monitor start mark to its end mark).';
+      warnings.add(
+        'The AI Monitor rule block was not removed: ${e.message} You can delete it by hand '
+        '(the lines from the AI Monitor start mark to its end mark).',
+      );
+    }
+  }
+
+  if (addPerms && hasPerms) {
+    try {
+      permsChanged = _addPermissions(spec, ctx, data);
+    } on ConnectError catch (e) {
+      warnings.add(
+        'Tool permissions were not added automatically: ${e.message} '
+        '${spec.label} may ask for permission before logging a task.',
+      );
+    }
+  } else if (removePerms && hasPerms) {
+    try {
+      permsChanged = _removePermissions(spec, ctx, data);
+    } on ConnectError catch (e) {
+      warnings.add(
+        'The AI Monitor tool permissions were not removed: ${e.message}',
+      );
     }
   }
 
   return (
     entryChanged: entryChanged,
     ruleChanged: ruleChanged,
+    permsChanged: permsChanged,
     prevEntryJson: prevEntryJson,
     error: error,
-    warning: warning,
+    warning: warnings.isEmpty ? null : warnings.join(' '),
   );
 }
 
@@ -1337,19 +1555,21 @@ Map<String, Object?> _finishAction(
   ({
     bool entryChanged,
     bool ruleChanged,
+    bool permsChanged,
     String? prevEntryJson,
     ConnectError? error,
     String? warning,
   }) res,
 ) {
   Map<String, Object?>? undoRecord;
-  if (res.entryChanged || res.ruleChanged) {
+  if (res.entryChanged || res.ruleChanged || res.permsChanged) {
     try {
       final rec = <String, Object?>{
         'action': action,
         'agent': spec.id,
         'entry': res.entryChanged,
         'rule': res.ruleChanged,
+        if (res.permsChanged) 'perms': true,
         if (res.prevEntryJson != null) 'prev_entry': res.prevEntryJson,
       };
       data.push(rec);
@@ -1430,6 +1650,7 @@ Map<String, Object?> connectAgent(
     data,
     addEntry: true,
     addRule: withRule,
+    addPerms: true,
     switchToApp: switchToApp,
   );
   return _finishAction(spec, ctx, data, 'connect', res);
@@ -1465,6 +1686,7 @@ Map<String, Object?> disconnectAgent(
     data,
     removeEntry: true,
     removeRule: true,
+    removePerms: true,
   );
   return _finishAction(spec, ctx, data, 'disconnect', res);
 }
@@ -1526,10 +1748,12 @@ Map<String, Object?>? undoAgentChange({
     }
     final entryFlag = last['entry'] == true;
     final ruleFlag = last['rule'] == true;
+    final permsFlag = last['perms'] == true;
     final prevEntry = _decodeEntryOverride(last['prev_entry']);
     late final ({
       bool entryChanged,
       bool ruleChanged,
+      bool permsChanged,
       String? prevEntryJson,
       ConnectError? error,
       String? warning,
@@ -1544,6 +1768,7 @@ Map<String, Object?>? undoAgentChange({
           addEntry: true,
           entryOverride: prevEntry,
           removeRule: ruleFlag,
+          removePerms: permsFlag,
         );
       } else {
         res = _applyAction(
@@ -1552,6 +1777,7 @@ Map<String, Object?>? undoAgentChange({
           data,
           removeEntry: entryFlag,
           removeRule: ruleFlag,
+          removePerms: permsFlag,
         );
       }
     } else if (action == 'disconnect') {
@@ -1562,6 +1788,7 @@ Map<String, Object?>? undoAgentChange({
         addEntry: entryFlag,
         entryOverride: prevEntry,
         addRule: ruleFlag,
+        addPerms: permsFlag,
       );
     } else {
       data.pop();
@@ -1679,12 +1906,17 @@ Map<String, Object?> agentGuide(
       .map((a) => a.label)
       .toList();
   final also = shared.isNotEmpty ? ' (a file that ${shared.first} reads too)' : '';
+  final permsPath = ctx.resolve(spec.permissionsConfig);
+  final step = permsPath != null && spec.allowTools.isNotEmpty
+      ? '$where, allows the four write-only AI Monitor tools in $permsPath so $label '
+            'can log work without prompting each time, and adds a short AI Monitor rule '
+            'block to $rule$also. Disconnect removes all three again without touching '
+            'anything else in these files.'
+      : '$where and a short AI Monitor rule block to $rule$also, and Disconnect '
+            'removes both again without touching anything else in these files.';
   return {
     'title': 'What Connect changes for $label',
-    'steps': [
-      '$where and a short AI Monitor rule block to $rule$also, and Disconnect '
-          'removes both again without touching anything else in these files.',
-    ],
+    'steps': [step],
     'config_snippet': snippet,
     'rule_text': ruleBlockText,
   };

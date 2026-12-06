@@ -536,7 +536,64 @@ void main() {
         } else {
           expect((g['rule_text'] as String), contains(ruleStartMarker));
         }
+        if (id == 'claude') {
+          expect((g['steps'] as List).first, contains('settings.json'));
+        }
       }
+    });
+
+    test('claude connect pre-allows only the 4 write-only tools and reverses cleanly', () {
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      final settingsFile = File(p.join(tempHome.path, '.claude', 'settings.json'));
+      const originalSettings = '{\n  "theme": "dark",\n  "env": {"FOO": "1"}\n}\n';
+      settingsFile.writeAsStringSync(originalSettings);
+
+      connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final parsed = jsonDecode(settingsFile.readAsStringSync()) as Map<String, Object?>;
+      final allow = ((parsed['permissions'] as Map)['allow'] as List).cast<String>();
+      expect(allow, claudeWriteAllowTools);
+      expect(allow.any((t) => t.contains('work_list') || t.contains('work_report') || t.contains('*')), isFalse);
+
+      // Re-connecting is idempotent.
+      final afterFirst = settingsFile.readAsStringSync();
+      connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(settingsFile.readAsStringSync(), afterFirst);
+
+      // Disconnect restores settings.json byte-identically.
+      disconnectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(settingsFile.readAsStringSync(), originalSettings);
+
+      // Undo reverses disconnect (re-adds permissions), second undo reverses connect (removes them).
+      undoAgentChange(home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final reAdded = ((jsonDecode(settingsFile.readAsStringSync()) as Map)['permissions'] as Map)['allow'] as List;
+      expect(reAdded, claudeWriteAllowTools);
+      undoAgentChange(home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(settingsFile.readAsStringSync(), originalSettings);
+    });
+
+    test('claude connect preserves user allow entries and warns on damaged settings.json', () {
+      Directory(p.join(tempHome.path, '.claude')).createSync();
+      final settingsFile = File(p.join(tempHome.path, '.claude', 'settings.json'));
+      settingsFile.writeAsStringSync(
+        '{\n  "permissions": {\n    "allow": [\n      "Bash(git status)",\n      "mcp__ai-monitor__work_start"\n    ]\n  }\n}\n',
+      );
+
+      connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final allow = (((jsonDecode(settingsFile.readAsStringSync()) as Map)['permissions'] as Map)['allow'] as List).cast<String>();
+      expect(allow.first, 'Bash(git status)');
+      expect(allow.where((t) => t == 'mcp__ai-monitor__work_start').length, 1);
+      expect(allow.toSet().containsAll(claudeWriteAllowTools), isTrue);
+
+      // Disconnect removes ONLY the 3 tools Connect added, keeping user's Bash and work_start.
+      disconnectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      final after = (((jsonDecode(settingsFile.readAsStringSync()) as Map)['permissions'] as Map)['allow'] as List).cast<String>();
+      expect(after, ['Bash(git status)', 'mcp__ai-monitor__work_start']);
+
+      // Damaged permissions.allow warns instead of blocking Connect.
+      settingsFile.writeAsStringSync('{"permissions": {"allow": "not-a-list"}}\n');
+      final res = connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
+      expect(res['connected'], isTrue);
+      expect(res['warning'], isA<String>());
     });
   });
 }

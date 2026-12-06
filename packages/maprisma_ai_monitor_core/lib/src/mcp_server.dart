@@ -21,7 +21,7 @@ import 'store.dart';
 
 const String mcpServerName = 'ai-monitor';
 const String mcpServerTitle = 'AI Monitor';
-const String mcpServerVersion = '0.1.0';
+const String mcpServerVersion = '0.1.1';
 
 const List<String> mcpProtocolVersions = <String>[
   '2025-06-18',
@@ -45,16 +45,14 @@ const int jsonRpcInternalError = -32603;
 const int mcpResourceNotFound = -32002;
 
 const String mcpInstructions =
-    'AI Monitor keeps a readable log of the work the user does with AI, any kind of work: '
-    'writing, research, planning, learning, translating, office and home tasks, coding. '
-    "It stores titles, short summaries, times and token counts in the user's data folder. "
-    'Call work_start at the beginning of a real task (skip quick questions) with a short, '
-    "plain title and a topic of one or two words (for example 'Newsletter', 'Holiday trip', "
-    "'Website'). Use work_update for notable steps or to pause. "
-    'At the end call work_finish with a 1-3 sentence summary anyone understands, in the '
-    "user's language: what was done and what it is good for. No code, no file paths, no "
-    "secrets, no copies of the user's prompts or private details. "
-    'For a small task that is already done, call work_log once instead.';
+    "AI Monitor logs the user's AI work: writing, research, checks, planning, learning, "
+    'office, home, coding. Always call work_start at the start of every task (only skip '
+    'trivial one-line greetings; if tools are deferred or lazy-loaded, load ai-monitor '
+    "first) with a short plain title and a 1-2 word topic (e.g. 'Newsletter', 'Holiday "
+    "trip', 'Website'). Use work_update for notable steps or to pause. When done, call "
+    "work_finish with a 1-3 sentence plain summary in the user's language: what was done "
+    'and why it helps. Never include code, file paths, secrets, prompts or private '
+    'details. For a brief completed task, call work_log once instead.';
 
 /// Fixed refusal returned with zero data when `agents_read_history` is off.
 const String mcpReadRefusal =

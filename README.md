@@ -100,7 +100,7 @@ after connecting so they pick up the new MCP server cleanly):
 
 | Agent | MCP entry (`ai-monitor`) | Rule block (`<!-- ai-monitor:start -->` … `<!-- ai-monitor:end -->`) |
 | --- | --- | --- |
-| Claude Code | `~/.claude.json` (`mcpServers`) | `~/.claude/CLAUDE.md` |
+| Claude Code | `~/.claude.json` (`mcpServers`); `~/.claude/settings.json` (`permissions.allow` for the 4 write-only logging tools only) | `~/.claude/CLAUDE.md` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (`mcpServers`) | `~/.gemini/GEMINI.md` |
 | Gemini CLI | `~/.gemini/settings.json` (`mcpServers`) | `~/.gemini/GEMINI.md` |
 | OpenCode | `~/.config/opencode/opencode.json` (`mcp`; `opencode.jsonc` is reported for manual setup) | `~/.config/opencode/AGENTS.md` |

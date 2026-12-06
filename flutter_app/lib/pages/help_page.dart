@@ -84,6 +84,7 @@ class MonitorHelpPage extends StatelessWidget {
           paragraphs: [
             i18n.tr('helpTrouble1'),
             i18n.tr('helpTrouble2'),
+            i18n.tr('helpTrouble6'),
             i18n.tr('helpTrouble3'),
             i18n.tr('helpTrouble4'),
             i18n.tr('helpTrouble5'),
