@@ -72,7 +72,8 @@ Supported agents:
     `~/.config/maprisma/windows.json` (read-only).
 - **Markdown and CSV exports:** Saved only when you click **Save** or **Save
   as CSV** on History, to `~/Documents/AI Monitor/ai-monitor-<date>.md` or
-  `.csv` (folder `0700`, file `0600`).
+  `.csv` (folder `0700`, file `0600`). Both follow what History shows
+  (range, topic, agent and group filters).
 
 ### Topic groups
 
@@ -93,10 +94,17 @@ orders and deletes groups and edits pinned topics and rules; **Reset to default
 grouping** removes your changes (the `topic_groups` key in `config.json`; other
 settings stay). History and Stats can be filtered to one group; Stats adds *By
 group*, *Groups by week*, *This period vs last* and *Group × agent*, and the
-daily chart can be coloured by agent or by group. **Save as CSV** writes one
-row per task (with its group) for spreadsheets; text that starts with `=`, `+`,
-`-` or `@` is prefixed with `'` so spreadsheets never run it as a formula. The
-Omarchy plugin reads and writes the same groups. Connected assistants with read
+daily chart can be coloured by agent or by group. **Save** (Markdown) and
+**Save as CSV** both follow the History filters (range, topic, agent, group).
+CSV writes one row per task of the range (with its group, oldest first, at most
+50,000 rows) for spreadsheets; costs are plain decimals, line breaks stay inside
+quoted cells, and text that starts with `=`, `+`, `-` or `@` is prefixed with
+`'` so spreadsheets never run it as a formula. The Omarchy plugin reads and
+writes the same groups: both apps change `config.json` only while holding a
+lock on `config.json.lock`, refuse settings over 64 KiB (at most 1000 pinned
+topics), accept the same small set of pattern rules (no `\b`, `\w`, look-arounds
+or nested repeats) and leave groups written by a newer version alone until you
+reset them. Connected assistants with read
 access can filter `work_list` / `work_report` by `group` and use
 `group_by: "group"`.
 

@@ -99,3 +99,8 @@ Used by the Reset flow (Uwe's explicit request):
   button: groupsResetDefault; dialog title: groupsResetTitle; dialog text: groupsResetText;
   buttons: cancel / groupsResetConfirm; toast after reset: groupsResetDone
 Not added yet (step 6, AI suggestions): 'Suggest with AI' and its accept/reject strings.
+
+Round 2 (§8.3, §8.12), appended at the end of strings/aim/<lang>.py:
+helpSaveFilters = Save and Save as CSV on History both use what the view shows: the chosen range, topic, agent and group. CSV lists every task of the range, oldest first.
+groupsNewerVersion = These topic groups were made by a newer version of AI Monitor. They are used as they are, but can only be changed after Reset to default grouping.
+(Existing key reused: cancel — the new Cancel button in rule edit mode.)
