@@ -335,6 +335,26 @@ String writeConfig(
     throw SettingsError('Other accounts can change the settings folder.');
   }
 
+  // §8.1: one exclusive flock on `config.json.lock` around read → change →
+  // atomic replace (shared with the Omarchy plugin's writer).
+  try {
+    return withFileLock(
+      '$path.lock',
+      () => _writeConfigLocked(change, path, uid, environment),
+    );
+  } on FileSystemException catch (e) {
+    throw SettingsError(
+      'The settings file could not be locked (${e.osError?.message ?? e.message}).',
+    );
+  }
+}
+
+String _writeConfigLocked(
+  void Function(Map<String, Object?> data) change,
+  String path,
+  int uid,
+  Map<String, String>? environment,
+) {
   final fileInfo = fileIdentity(path, noFollow: true);
   if (fileInfo != null) {
     if ((fileInfo.mode & 0xf000) != 0x8000) {
@@ -364,6 +384,10 @@ String writeConfig(
   final next = Map<String, Object?>.from(current);
   change(next);
   final encoded = '${const JsonEncoder.withIndent('  ').convert(next)}\n';
+  // §8.2: never write a file that the readers would refuse (> 64 KiB).
+  if (utf8.encode(encoded).length > configMaxBytes) {
+    throw SettingsError('Too many topic groups, topics or rules.');
+  }
 
   try {
     atomicPrivateWrite(path, encoded, privateFolder: false);
@@ -515,6 +539,12 @@ TopicGroups updateTopicGroups(
   writeConfig(
     (data) {
       final current = TopicGroups.fromConfig(data).copy();
+      if (current.newerVersion) {
+        throw SettingsError(
+          'These topic groups were made by a newer version of AI Monitor, so '
+          'they cannot be changed here. Reset to default grouping replaces them.',
+        );
+      }
       try {
         change(current);
       } on TopicGroupsError catch (e) {

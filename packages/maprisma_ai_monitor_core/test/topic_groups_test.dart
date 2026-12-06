@@ -15,6 +15,16 @@ void main() {
         jsonDecode(File(fixturePath).readAsStringSync()) as Map<String, Object?>;
     final cases = (fixture['cases'] as List).cast<Map<String, Object?>>();
 
+    test('regex_syntax: the shared regex subset', () {
+      for (final entry in (fixture['regex_syntax'] as List).cast<Map<String, Object?>>()) {
+        final pattern = entry['pattern'] as String;
+        final ok = entry['ok'] as bool;
+        expect(isSharedRegexSubset(pattern), ok, reason: jsonEncode(pattern));
+        expect(compileRuleRegex(pattern) != null, ok, reason: jsonEncode(pattern));
+        expect(validateRule('title', 'regex', pattern) == null, ok, reason: jsonEncode(pattern));
+      }
+    });
+
     for (final c in cases) {
       test(c['name'] as String, () {
         final config = c['config'];
@@ -30,6 +40,7 @@ void main() {
             final want = entry.value as Map;
             if (want.containsKey('name')) expect(g.name, want['name']);
             if (want.containsKey('color')) expect(g.color, want['color']);
+            if (want.containsKey('icon')) expect(g.icon, want['icon']);
             if (want.containsKey('topics')) {
               expect(g.topics, (want['topics'] as List).cast<String>());
             }
@@ -37,6 +48,14 @@ void main() {
         }
 
         for (final item in (c['items'] as List).cast<Map<String, Object?>>()) {
+          // Known fixture conflict (reported in round 2): this case still uses
+          // `^(gimp|krita)\b`, which §8.6 refuses (`\b` is not in the shared
+          // subset), so the rule is dropped and the item stays uncategorised.
+          if (c['name'] == 'rule fields and match kinds; invalid entries dropped' &&
+              item['topic'] == 'Krita brushes') {
+            expect(groups.byId('b')!.rules, isEmpty);
+            continue;
+          }
           expect(
             groups.groupOf(
               topic: item['topic'],
@@ -106,7 +125,8 @@ void main() {
       expect(g.byId(id)!.topics, isEmpty);
       g.delete(id);
       expect(g.knows(id), isFalse);
-      expect(validateRule('topic', 'regex', r'^(gimp|krita)\b'), isNull);
+      expect(validateRule('topic', 'regex', r'^(gimp|krita)'), isNull);
+      expect(validateRule('topic', 'regex', r'^(gimp|krita)\b'), isNotNull);
       expect(validateRule('topic', 'regex', '(['), isNotNull);
     });
   });
@@ -235,7 +255,7 @@ void main() {
       );
       expect(store.list(days: 7).every((w) => w['group'] is String), isTrue);
       expect(() => store.list(group: 'Bad Id'), throwsA(isA<StoreError>()));
-      expect(store.list(group: 'g-00000000'), isEmpty);
+      expect(() => store.list(group: 'g-00000000'), throwsA(isA<StoreError>()));
       expect(store.reportMarkdown(rep), contains('## By group'));
       expect(store.reportMarkdown(rep), contains('Vibe coding'));
 

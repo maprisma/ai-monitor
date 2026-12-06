@@ -666,13 +666,12 @@ class Store {
 
   /// Re-read `config.json["topic_groups"]` into [groupResolver].
   TopicGroups _refreshGroups() {
-    final groups = readTopicGroups(
+    final cfg = readConfig(
       configPath: _configPath,
       environment: _environment,
       expectedUid: _expectedUid,
     );
-    groupResolver.update(groups);
-    return groups;
+    return groupResolver.updateFromConfig(cfg);
   }
 
   /// The topic groups in effect now (cleaned; defaults when the key is absent).
@@ -1156,6 +1155,9 @@ class Store {
           'group must be a group id such as "coding" or "uncategorised".',
         );
       }
+      if (group.isNotEmpty && !groupResolver.groups.knows(group)) {
+        throw StoreError('Unknown group: $group.');
+      }
       if (group.isNotEmpty) {
         where.add('aim_group(topic, title, agent) = ?');
         params.add(group);
@@ -1441,7 +1443,7 @@ class Store {
       'SELECT aim_group(topic, title, agent) AS g, aim_topic_key(topic) AS tk, '
       "COALESCE(NULLIF(topic, ''), ?) AS t, MAX(started_at) AS latest, "
       'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(cost_usd) AS cost '
-      'FROM works WHERE $cond GROUP BY g, tk ORDER BY secs DESC, t '
+      'FROM works WHERE $cond GROUP BY g, tk ORDER BY secs DESC, tk '
       'LIMIT $rollupRowsLimit',
       [defaultTopic, ...params],
     );
@@ -1480,7 +1482,7 @@ class Store {
         'works': works,
         'seconds': secs,
         'active_seconds': secs,
-        'tokens': (itok == null && otok == null) ? null : (itok ?? 0) + (otok ?? 0),
+        'tokens': (itok ?? 0) + (otok ?? 0),
         'input_tokens': itok,
         'output_tokens': otok,
         'cost_usd': _roundMoney(r['cost']),

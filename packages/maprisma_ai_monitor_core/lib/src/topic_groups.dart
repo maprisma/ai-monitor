@@ -9,6 +9,7 @@
 library;
 
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:math';
 
 import 'sanitize.dart';
@@ -19,6 +20,9 @@ const String uncategorisedGroupId = 'uncategorised';
 const int topicGroupsVersion = 1;
 const int maxTopicGroups = 32;
 const int maxGroupTopics = 500;
+const int maxPinnedTopics = 1000;
+const int regexSubjectMax = 200;
+const int regexRepeatMax = 100;
 const int maxGroupRules = 20;
 const int groupNameMax = 40;
 const int ruleTextMax = 80;
@@ -165,19 +169,198 @@ String ruleFold(Object? value) {
 String cleanGroupName(Object? raw) =>
     raw is String ? sanitizeText(raw, groupNameMax) : '';
 
-/// Clean rule text (control chars removed, outer spaces trimmed); `null` if it is
-/// empty or longer than [ruleTextMax].
-String? cleanRuleText(Object? raw) {
+/// Clean rule text (§8.5). `contains`/`is`: control chars → space, spaces
+/// folded, trimmed, 1–80 chars after cleaning. `regex`: kept exactly as typed;
+/// `null` when it has control chars, is empty or longer than 80 chars.
+String? cleanRuleText(Object? raw, {String match = 'contains'}) {
   if (raw is! String) return null;
-  final text = raw.replaceAll(_ruleControlRe, ' ').trim();
+  if (match == 'regex') {
+    if (raw.isEmpty || raw.runes.length > ruleTextMax) return null;
+    if (_ruleControlRe.hasMatch(raw)) return null;
+    return raw;
+  }
+  final text = collapseSpaces(raw.replaceAll(_ruleControlRe, ' '));
   final len = text.runes.length;
   if (len < 1 || len > ruleTextMax) return null;
   return text;
 }
 
-/// Compile a rule regex (case-insensitive, Unicode); `null` when invalid or too long.
+String _cutRunes(String text, int max) {
+  if (text.length <= max) return text;
+  final runes = text.runes;
+  if (runes.length <= max) return text;
+  return String.fromCharCodes(runes.take(max));
+}
+
+/// Whether [pattern] uses only the regex subset shared by Dart and Python (§8.6):
+/// literals, `.` `^` `$` `|`, `( … )`, `(?: … )`, classes with ranges,
+/// quantifiers `* + ? {n} {n,} {n,m}` (n, m ≤ 100, optionally lazy), escapes
+/// `\d \s \D \S` and `\` before ``. \ ( ) [ ] { } * + ? | ^ $ /``. A quantified
+/// group may not contain a quantifier.
+bool isSharedRegexSubset(String pattern) {
+  if (pattern.isEmpty || _ruleControlRe.hasMatch(pattern)) return false;
+  return _RegexSubsetParser(pattern.runes.toList()).parse();
+}
+
+const String _escapable = r'.\()[]{}*+?|^$/';
+
+final class _RegexSubsetParser {
+  _RegexSubsetParser(this.r);
+
+  final List<int> r;
+  int i = 0;
+
+  bool get _end => i >= r.length;
+  String get _c => String.fromCharCode(r[i]);
+  String _at(int k) => String.fromCharCode(r[k]);
+
+  bool parse() {
+    final res = _alt();
+    return res != null && _end;
+  }
+
+  /// Whether the alternation contains a quantifier, or `null` on error.
+  bool? _alt() {
+    var hasQuant = false;
+    while (true) {
+      final seq = _seq();
+      if (seq == null) return null;
+      hasQuant = hasQuant || seq;
+      if (!_end && _c == '|') {
+        i++;
+        continue;
+      }
+      return hasQuant;
+    }
+  }
+
+  bool? _seq() {
+    var hasQuant = false;
+    while (!_end && _c != '|' && _c != ')') {
+      final c = _c;
+      var quantifiable = true;
+      var innerQuant = false;
+      if (c == '(') {
+        i++;
+        if (!_end && _c == '?') {
+          if (i + 1 < r.length && _at(i + 1) == ':') {
+            i += 2;
+          } else {
+            return null; // only (?: … ) is shared
+          }
+        }
+        final inner = _alt();
+        if (inner == null || _end || _c != ')') return null;
+        i++;
+        innerQuant = inner;
+      } else if (c == '[') {
+        if (!_class()) return null;
+      } else if (c == '\\') {
+        i++;
+        if (_end) return null;
+        final e = _c;
+        if (!('dsDS'.contains(e) || _escapable.contains(e))) return null;
+        i++;
+      } else if (c == '^' || c == r'$') {
+        i++;
+        quantifiable = false;
+      } else if (c == ']' || c == '{' || c == '}' || c == '*' || c == '+' || c == '?') {
+        return null; // nothing to repeat, or a lone bracket
+      } else {
+        i++; // literal or '.'
+      }
+      final q = _quant();
+      if (q == null) return null;
+      if (q) {
+        if (!quantifiable) return null;
+        if (innerQuant) return null; // (a+)+ — runaway matching
+        hasQuant = true;
+      }
+      if (innerQuant) hasQuant = true;
+    }
+    return hasQuant;
+  }
+
+  /// An optional quantifier: `true` if one was read, `false` if none, `null` on error.
+  bool? _quant() {
+    if (_end) return false;
+    final c = _c;
+    if (c == '*' || c == '+' || c == '?') {
+      i++;
+    } else if (c == '{') {
+      i++;
+      final n = _number();
+      if (n == null || n > regexRepeatMax) return null;
+      if (!_end && _c == ',') {
+        i++;
+        if (!_end && _c != '}') {
+          final m = _number();
+          if (m == null || m > regexRepeatMax || m < n) return null;
+        }
+      }
+      if (_end || _c != '}') return null;
+      i++;
+    } else {
+      return false;
+    }
+    if (!_end && _c == '?') i++; // lazy
+    if (!_end && '*+?{'.contains(_c)) return null; // possessive or stacked
+    return true;
+  }
+
+  int? _number() {
+    final start = i;
+    while (!_end && r[i] >= 0x30 && r[i] <= 0x39) {
+      i++;
+    }
+    if (i == start || i - start > 3) return null;
+    return int.parse(String.fromCharCodes(r.sublist(start, i)));
+  }
+
+  bool _class() {
+    i++; // [
+    if (!_end && _c == '^') i++;
+    var items = 0;
+    while (true) {
+      if (_end) return false;
+      if (_c == ']') {
+        i++;
+        return items > 0;
+      }
+      final first = _classAtom();
+      if (first == null) return false;
+      items++;
+      if (!_end && _c == '-' && i + 1 < r.length && _at(i + 1) != ']') {
+        i++;
+        final second = _classAtom();
+        if (second == null || first < 0 || second < 0 || second < first) return false;
+      }
+    }
+  }
+
+  /// A class member: its code point, `-1` for `\d \s \D \S`, `null` on error.
+  int? _classAtom() {
+    final c = _c;
+    if (c == '[') return null; // nested sets and POSIX classes
+    if (c == '\\') {
+      i++;
+      if (_end) return null;
+      final e = _c;
+      i++;
+      if ('dsDS'.contains(e)) return -1;
+      if (_escapable.contains(e)) return e.runes.first;
+      return null;
+    }
+    i++;
+    return c.runes.first;
+  }
+}
+
+/// Compile a rule regex (case-insensitive, Unicode); `null` when it is outside
+/// the shared subset (§8.6), invalid or too long.
 RegExp? compileRuleRegex(String text) {
   if (text.isEmpty || text.runes.length > ruleTextMax) return null;
+  if (!isSharedRegexSubset(text)) return null;
   try {
     return RegExp(text, caseSensitive: false, unicode: true);
   } on FormatException {
@@ -189,7 +372,7 @@ RegExp? compileRuleRegex(String text) {
 String? validateRule(String field, String match, String text) {
   if (!ruleFields.contains(field)) return 'Unknown rule field: $field.';
   if (!ruleMatches.contains(match)) return 'Unknown rule match: $match.';
-  final clean = cleanRuleText(text);
+  final clean = cleanRuleText(text, match: match);
   if (clean == null) {
     return 'The rule text must be 1 to $ruleTextMax characters.';
   }
@@ -206,7 +389,7 @@ final class GroupRule {
   static GroupRule? tryCreate(Object? field, Object? match, Object? text) {
     if (field is! String || !ruleFields.contains(field)) return null;
     if (match is! String || !ruleMatches.contains(match)) return null;
-    final clean = cleanRuleText(text);
+    final clean = cleanRuleText(text, match: match);
     if (clean == null) return null;
     RegExp? regex;
     if (match == 'regex') {
@@ -226,7 +409,7 @@ final class GroupRule {
   bool matchesFolded(String value) => switch (match) {
     'contains' => _folded.isNotEmpty && value.contains(_folded),
     'is' => value == _folded,
-    _ => _regex?.hasMatch(value) ?? false,
+    _ => _regex?.hasMatch(_cutRunes(value, regexSubjectMax)) ?? false,
   };
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -286,7 +469,7 @@ typedef GroupInfo = ({String id, String name, String color, String icon, int pos
 
 /// The cleaned `topic_groups` value plus assignment.
 final class TopicGroups {
-  TopicGroups(this.groups, {this.isDefault = false});
+  TopicGroups(this.groups, {this.isDefault = false, this.newerVersion = false});
 
   /// Defaults from §5: eight groups, no topics, default `topic contains` rules.
   factory TopicGroups.defaults() => TopicGroups(
@@ -306,13 +489,22 @@ final class TopicGroups {
   /// dropped; an invalid top-level value means defaults.
   factory TopicGroups.fromConfigValue(Object? raw) {
     if (raw is! Map) return TopicGroups.defaults();
+    // §8.3: a missing version or 1 is normal; anything else is read but not changed.
+    final version = raw['version'];
+    final newer = raw.containsKey('version') &&
+        !(version is num && version == topicGroupsVersion);
     final rawGroups = raw['groups'];
-    if (rawGroups is! List) return TopicGroups.defaults();
+    if (rawGroups is! List) {
+      final defaults = TopicGroups.defaults();
+      return newer
+          ? TopicGroups(defaults.groups, isDefault: true, newerVersion: true)
+          : defaults;
+    }
     final groups = <TopicGroup>[];
     final seenIds = <String>{};
     final seenTopics = <String>{};
-    for (final rg in rawGroups) {
-      if (groups.length >= maxTopicGroups) break;
+    // §8.4: only the first 32 groups, 20 rules and 500 topics of a group are read.
+    for (final rg in rawGroups.take(maxTopicGroups)) {
       if (rg is! Map) continue;
       final id = rg['id'];
       if (id is! String || !groupIdRe.hasMatch(id) || id == uncategorisedGroupId) {
@@ -324,8 +516,7 @@ final class TopicGroups {
       final topics = <String>[];
       final rawTopics = rg['topics'];
       if (rawTopics is List) {
-        for (final t in rawTopics.take(maxGroupTopics * 4)) {
-          if (topics.length >= maxGroupTopics) break;
+        for (final t in rawTopics.take(maxGroupTopics)) {
           if (t is! String) continue;
           if (sanitizeText(t, fieldCaps['topic']!).isEmpty) continue;
           final key = topicKey(t);
@@ -336,8 +527,7 @@ final class TopicGroups {
       final rules = <GroupRule>[];
       final rawRules = rg['rules'];
       if (rawRules is List) {
-        for (final r in rawRules) {
-          if (rules.length >= maxGroupRules) break;
+        for (final r in rawRules.take(maxGroupRules)) {
           if (r is! Map) continue;
           final rule = GroupRule.tryCreate(r['field'], r['match'], r['text']);
           if (rule != null) rules.add(rule);
@@ -354,7 +544,7 @@ final class TopicGroups {
         ),
       );
     }
-    return TopicGroups(groups);
+    return TopicGroups(groups, newerVersion: newer);
   }
 
   /// Read from a whole `config.json` map (`null` config = unusable → defaults).
@@ -370,6 +560,12 @@ final class TopicGroups {
 
   /// `true` when the defaults are in effect because the key is absent/invalid.
   final bool isDefault;
+
+  /// `true` when `topic_groups.version` is neither missing nor 1 (§8.3): the
+  /// groups are used, but only Reset may change them.
+  final bool newerVersion;
+
+  int get pinnedCount => groups.fold<int>(0, (n, g) => n + g.topics.length);
 
   List<String> get ids => groups.map((g) => g.id).toList(growable: false);
 
@@ -438,7 +634,10 @@ final class TopicGroups {
     'groups': groups.map((g) => g.toJson()).toList(),
   };
 
-  TopicGroups copy() => TopicGroups(groups.map((g) => g.copy()).toList());
+  TopicGroups copy() => TopicGroups(
+    groups.map((g) => g.copy()).toList(),
+    newerVersion: newerVersion,
+  );
 
   // ---------------------------------------------------------------- Mutations
 
@@ -510,15 +709,23 @@ final class TopicGroups {
   /// [uncategorisedGroupId].
   void pinTopic(Object? topic, String? groupId) {
     final key = topicKey(topic);
+    final unpin = groupId == null || groupId == uncategorisedGroupId;
+    if (!unpin) {
+      // Validate before changing anything.
+      final g = _require(groupId);
+      if (g.topics.contains(key)) return;
+      if (g.topics.length >= maxGroupTopics) {
+        throw TopicGroupsError('A group can hold at most $maxGroupTopics topics.');
+      }
+      if (pinnedGroupOf(key) == null && pinnedCount >= maxPinnedTopics) {
+        throw TopicGroupsError('At most $maxPinnedTopics topics can be pinned.');
+      }
+    }
     for (final g in groups) {
       g.topics.remove(key);
     }
-    if (groupId == null || groupId == uncategorisedGroupId) return;
-    final g = _require(groupId);
-    if (g.topics.length >= maxGroupTopics) {
-      throw TopicGroupsError('A group can hold at most $maxGroupTopics topics.');
-    }
-    g.topics.add(key);
+    if (unpin) return;
+    _require(groupId).topics.add(key);
   }
 
   void addRule(String id, String field, String match, String text) {
@@ -560,6 +767,25 @@ final class TopicGroupResolver {
   final LinkedHashMap<String, String> _cache = LinkedHashMap<String, String>();
 
   TopicGroups get groups => _groups;
+
+  String? _rawSignature;
+
+  /// Use the groups of a whole `config.json` map; parsing (and regex compiling)
+  /// happens only when the `topic_groups` content changed (§8.16).
+  TopicGroups updateFromConfig(Map<String, Object?>? config) {
+    final String sig;
+    if (config == null) {
+      sig = '\u0000unusable';
+    } else if (!config.containsKey('topic_groups')) {
+      sig = '\u0000absent';
+    } else {
+      sig = jsonEncode(config['topic_groups']);
+    }
+    if (sig == _rawSignature) return _groups;
+    _rawSignature = sig;
+    update(TopicGroups.fromConfig(config));
+    return _groups;
+  }
 
   /// Replace the active groups (clears the cache only when they changed).
   void update(TopicGroups groups) {

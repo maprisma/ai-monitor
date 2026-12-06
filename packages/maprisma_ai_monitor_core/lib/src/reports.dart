@@ -601,7 +601,7 @@ Map<String, Object?> statsReport(
     }
     current[id] = (current[id] ?? 0) + secs;
     final week = isoWeekOf((row['day'] ?? '').toString());
-    if (week != null) {
+    if (week != null && secs > 0) {
       final bucket = weeks.putIfAbsent(week, () => <String, int>{});
       bucket[id] = (bucket[id] ?? 0) + secs;
     }
@@ -668,6 +668,7 @@ String _renderExportMarkdown(
   int cleanDays, {
   List<Map<String, Object?>> byGroup = const [],
   String Function(String id, String name)? groupLabel,
+  List<String> filters = const [],
 }) {
   String sliceDate(Object? v) {
     final s = v?.toString() ?? '';
@@ -683,6 +684,7 @@ String _renderExportMarkdown(
     '# AI Monitor \u2014 Work Log',
     '',
     'Period: $start to $end ($cleanDays days)',
+    if (filters.isNotEmpty) 'Filter: ${filters.join(' \u00b7 ')}',
     'Works: $totalWorks \u00b7 Active time: ${_formatDuration(totalSecs)}',
   ];
 
@@ -820,9 +822,9 @@ String renderCsv(
 /// Export work history atomically as Markdown or CSV (`0700` dir, `0600` file)
 /// and return the written file path.
 ///
-/// Markdown covers every topic and agent of the span and has a "By group"
-/// section; CSV (task 07) has one row per work and honours the same
-/// [topic]/[agent]/[group] filters as the view. [groupLabel] maps a group id
+/// Both formats follow the view's filters (range, [topic], [agent], [group];
+/// task 07 §8.12): Markdown lists the works by day with a "By group" section,
+/// CSV has one row per work, oldest first. [groupLabel] maps a group id
 /// (and its English name) to the shown name (default: the English name).
 String exportReport(
   Store store, {
@@ -853,24 +855,76 @@ String exportReport(
     throw ReportError(e.message);
   }
 
-  final rep = store.report(days: cleanDays, groupBy: 'day');
-  final nowTs = _storeNowTs(store, rep);
+  // Only the queries the chosen format needs (round 2, finding e).
+  final String content;
+  final int nowTs;
+  if (fmt == 'csv') {
+    final groups = store.topicGroups();
+    final works = store.exportWorks(
+      days: cleanDays,
+      topic: topic,
+      agent: agent,
+      group: group,
+    );
+    nowTs = _storeNowTs(store);
+    content = renderCsv(
+      works,
+      groupLabel: (id) {
+        final name = groups.info(id).name;
+        return groupLabel?.call(id, name) ?? name;
+      },
+    );
+  } else {
+    // §8.12: Markdown follows the same range/topic/agent/group filters as CSV.
+    final rep = store.report(
+      days: cleanDays,
+      groupBy: 'group',
+      topic: topic,
+      agent: agent,
+      group: group,
+    );
+    nowTs = _storeNowTs(store, rep);
+    final rawTotals = rep['totals'] is Map
+        ? Map<String, Object?>.from(rep['totals'] as Map)
+        : const <String, Object?>{};
+    final totals = <String, Object?>{
+      'works': _intSeconds(rawTotals['works']),
+      'active_seconds': _intSeconds(rawTotals['active_seconds']),
+      'input_tokens': _nullableInt(rawTotals['input_tokens']),
+      'output_tokens': _nullableInt(rawTotals['output_tokens']),
+      'cost_usd': _nullableCost(rawTotals['cost_usd']),
+    };
+    final period = rep['period'] is Map
+        ? Map<String, Object?>.from(rep['period'] as Map)
+        : const <String, Object?>{};
+    final daysGrouped = historyReport(
+      store,
+      days: cleanDays,
+      topic: topic,
+      agent: agent,
+      group: group,
+    );
+    final byGroup = (rep['groups'] as List? ?? const []).cast<Map<String, Object?>>();
+    final filterBits = <String>[
+      if (topic is String && topic.trim().isNotEmpty) 'Topic: ${_mdInlineCap(topic, cap: 60)}',
+      if (agent is String && agent.trim().isNotEmpty) 'Agent: ${_mdInlineCap(agent, cap: 80)}',
+      if (group is String && group.isNotEmpty)
+        'Group: ${_mdInlineCap(() {
+          final name = store.topicGroups().info(group).name;
+          return groupLabel?.call(group, name) ?? name;
+        }(), cap: 60)}',
+    ];
+    content = _renderExportMarkdown(
+      period,
+      totals,
+      daysGrouped,
+      cleanDays,
+      byGroup: byGroup,
+      groupLabel: groupLabel,
+      filters: filterBits,
+    );
+  }
   final todayDay = _isoDate(_localDate(nowTs));
-
-  final rawTotals = rep['totals'] is Map
-      ? Map<String, Object?>.from(rep['totals'] as Map)
-      : const <String, Object?>{};
-  final totals = <String, Object?>{
-    'works': _intSeconds(rawTotals['works']),
-    'active_seconds': _intSeconds(rawTotals['active_seconds']),
-    'input_tokens': _nullableInt(rawTotals['input_tokens']),
-    'output_tokens': _nullableInt(rawTotals['output_tokens']),
-    'cost_usd': _nullableCost(rawTotals['cost_usd']),
-  };
-  final period = rep['period'] is Map
-      ? Map<String, Object?>.from(rep['period'] as Map)
-      : const <String, Object?>{};
-  final daysGrouped = historyReport(store, days: cleanDays);
 
   final destPath = p.join(
     directory,
@@ -891,36 +945,6 @@ String exportReport(
     }
   }
 
-  final String content;
-  if (fmt == 'csv') {
-    final groups = store.topicGroups();
-    final works = store.exportWorks(
-      days: cleanDays,
-      topic: topic,
-      agent: agent,
-      group: group,
-    );
-    content = renderCsv(
-      works,
-      groupLabel: (id) {
-        final name = groups.info(id).name;
-        return groupLabel?.call(id, name) ?? name;
-      },
-    );
-  } else {
-    final byGroup = (store.report(days: cleanDays, groupBy: 'group')['groups']
-                as List? ??
-            const [])
-        .cast<Map<String, Object?>>();
-    content = _renderExportMarkdown(
-      period,
-      totals,
-      daysGrouped,
-      cleanDays,
-      byGroup: byGroup,
-      groupLabel: groupLabel,
-    );
-  }
   try {
     atomicPrivateWrite(destPath, content, privateFolder: true);
   } on FileSystemException catch (e) {
