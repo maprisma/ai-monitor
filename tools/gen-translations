@@ -16,8 +16,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = Path.home() / "Projects" / "omarchy-plugin-i18n" / "strings" / "aim"
+COMMON_FILE = Path.home() / "Projects" / "omarchy-plugin-i18n" / "strings" / "common.py"
 OUT_FILE = ROOT / "flutter_app" / "lib" / "translations_generated.dart"
 LANGS = ("en", "de", "fr", "es", "it", "pt", "nl", "pl")
+SHOT_KEYS = ("shotKey", "shotKeyHint", "shotSaved", "shotSavedAs", "shotNote", "shotDone", "shotFailed", "shotNoteFailed")
+SHOT_HINT_WINDOW = {
+    "en": "A picture of this window goes to ~/Pictures/{0}; then you can add a note about what is wrong, saved next to it.",
+    "de": "Ein Bild dieses Fensters kommt nach ~/Pictures/{0}; danach kannst du eine Notiz dazu schreiben, was nicht stimmt, die daneben gespeichert wird.",
+    "fr": "Une image de cette fenêtre va dans ~/Pictures/{0} ; vous pouvez ensuite ajouter une note sur ce qui ne va pas, enregistrée à côté.",
+    "es": "Una imagen de esta ventana va a ~/Pictures/{0}; después puedes añadir una nota sobre lo que falla, guardada a su lado.",
+    "it": "Un'immagine di questa finestra va in ~/Pictures/{0}; poi puoi aggiungere una nota su cosa non va, salvata accanto.",
+    "pt": "Uma imagem desta janela vai para ~/Pictures/{0}; depois podes juntar uma nota sobre o que está mal, guardada ao lado.",
+    "nl": "Een afbeelding van dit venster gaat naar ~/Pictures/{0}; daarna kun je een notitie toevoegen over wat er mis is, die ernaast wordt bewaard.",
+    "pl": "Obraz tego okna trafia do ~/Pictures/{0}; potem możesz dodać notatkę o tym, co jest nie tak, zapisaną obok.",
+}
 
 BANNED_LOCALITY_RE = re.compile(
     r"\b("
@@ -421,6 +433,8 @@ def main() -> None:
     singles: dict[str, dict[str, str]] = {}
     plurals: dict[str, dict[str, list[str]]] = {}
 
+    common_shot = runpy.run_path(str(COMMON_FILE))["SHOT"]
+
     for lang in LANGS:
         src = SRC_DIR / f"{lang}.py"
         if not src.is_file():
@@ -428,6 +442,9 @@ def main() -> None:
         raw = runpy.run_path(str(src))["T"]
         s_map: dict[str, str] = {}
         p_map: dict[str, list[str]] = {}
+        for k in SHOT_KEYS:
+            s_map[k] = str(common_shot[lang][k])
+        s_map["shotKeyHint"] = SHOT_HINT_WINDOW[lang]
         for k, v in raw.items():
             if isinstance(v, list):
                 p_map[k] = [str(x) for x in v]

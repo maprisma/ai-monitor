@@ -59,7 +59,32 @@ void main() {
     final geom = computeMapGeometry(500, 420);
     expect(geom.cx, 250);
     expect(geom.cy, 210);
+    expect(geom.height, 420);
     expect(geom.ringR, greaterThan(geom.hubR));
+
+    // Fit mode (narrow layout): tight vertical height with top node edge == pad.
+    final fitGeom = computeMapGeometry(400, 0, unit: 1, labelH: 19, fit: true);
+    expect(fitGeom.nodeD, closeTo(54, 1e-6));
+    expect(fitGeom.hubR, closeTo(48, 1e-6));
+    expect(fitGeom.ringR, closeTo(119, 1e-6));
+    expect(fitGeom.height, closeTo(343.4, 1e-6));
+    expect(fitGeom.cy, closeTo(162.2, 1e-6));
+    expect(
+      fitGeom.cy - fitGeom.ringR - fitGeom.nodeD / 2,
+      closeTo(fitGeom.pad, 1e-6),
+    );
+
+    // Wide layout: ringR capped at 180, vertically centered accounting for labelH.
+    final wideGeom = computeMapGeometry(700, 800, labelH: 19);
+    expect(wideGeom.ringR, closeTo(180, 1e-6));
+    expect(wideGeom.cy, closeTo(390.5, 1e-6));
+    expect(wideGeom.height, 800);
+
+    // 4K maximized screen: ringR remains capped at 180.
+    final maxGeom = computeMapGeometry(2000, 1800, labelH: 19);
+    expect(maxGeom.ringR, closeTo(180, 1e-6));
+    expect(maxGeom.cx, 1000);
+    expect(maxGeom.cy, closeTo(890.5, 1e-6));
 
     expect(
       computeDropAction(

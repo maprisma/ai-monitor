@@ -5,6 +5,7 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
 import '../i18n.dart';
+import '../window.dart';
 import '../widgets/group_visuals.dart';
 import 'topic_groups_section.dart';
 
@@ -81,7 +82,7 @@ class MonitorSettingsPage extends StatelessWidget {
               ),
             ),
           ),
-        // General: Language
+        // General: Language & F12 screenshot shortcut (off by default)
         SettingsSection(
           title: i18n.tr('generalSection'),
           children: [
@@ -91,6 +92,13 @@ class MonitorSettingsPage extends StatelessWidget {
               value: i18n.languageSetting,
               choices: langChoices,
               onChanged: state.setLanguage,
+            ),
+            SettingsToggle(
+              key: const ValueKey('settings-screenshot-key'),
+              title: i18n.tr('shotKey'),
+              description: i18n.tr('shotKeyHint', [appDisplayName]),
+              value: state.screenshotKey,
+              onChanged: state.setScreenshotKey,
             ),
           ],
         ),

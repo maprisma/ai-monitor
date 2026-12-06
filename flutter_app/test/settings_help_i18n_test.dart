@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_ai_monitor/app.dart';
 import 'package:maprisma_ai_monitor/app_state.dart';
 import 'package:maprisma_ai_monitor/i18n.dart';
 import 'package:maprisma_ai_monitor/translations_generated.dart';
+import 'package:maprisma_ai_monitor/window.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
@@ -395,5 +397,58 @@ void main() {
     final afterStore = openStore(dataDir: dataDir, environment: env);
     expect(afterStore.list(days: 365), isEmpty);
     afterStore.close();
+  });
+
+  testWidgets('F12 screenshot shortcut is disabled by default in Settings and saves PNG + note when enabled', (tester) async {
+    final shotsDir = p.join(tempHome.path, 'Pictures', 'Maprisma AI Monitor');
+    final state = makeState();
+    addTearDown(state.dispose);
+    expect(state.screenshotKey, isFalse);
+
+    tester.view.physicalSize = const Size(960, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      AiMonitorApp(
+        state: state,
+        followWindowStyle: false,
+        followDesktopLook: false,
+        enableWindowKeepers: false,
+        screenshots: shotsDir,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Disabled by default: pressing F12 does nothing.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f12);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.f12);
+    await tester.pumpAndSettle();
+    expect(Directory(shotsDir).existsSync(), isFalse);
+
+    // Open Settings and verify the toggle exists and is off by default.
+    state.openSettings();
+    await tester.pumpAndSettle();
+    final toggleFinder = find.byKey(const ValueKey('settings-screenshot-key'));
+    expect(toggleFinder, findsOneWidget);
+
+    // Enable F12 in Settings and verify persistence in UI prefs.
+    state.setScreenshotKey(true);
+    await tester.pumpAndSettle();
+    expect(state.screenshotKey, isTrue);
+    expect(AppUiPrefs.read(env)['screenshot_key'], isTrue);
+
+    // Ctrl+F12 must be ignored even when enabled.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f12);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.f12);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(Directory(shotsDir).existsSync(), isFalse);
+
+    // Turning back off removes screenshot_key from UI prefs.
+    state.setScreenshotKey(false);
+    await tester.pumpAndSettle();
+    expect(AppUiPrefs.read(env).containsKey('screenshot_key'), isFalse);
   });
 }

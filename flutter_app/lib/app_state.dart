@@ -143,6 +143,9 @@ class AppState extends ChangeNotifier {
 
   /// Daily chart colouring: `agent` or `group` (remembered in the UI prefs).
   String statsColorBy = 'agent';
+
+  /// F12 screenshot shortcut: disabled by default, persisted in UI prefs.
+  bool screenshotKey = false;
   Map<String, Object?> statsData = const {
     'period': '7d',
     'totals': <String, Object?>{},
@@ -208,6 +211,7 @@ class AppState extends ChangeNotifier {
       }
       final colorBy = prefs['stats_color_by'];
       if (colorBy == 'group' || colorBy == 'agent') statsColorBy = colorBy as String;
+      screenshotKey = prefs['screenshot_key'] == true;
     }
 
     _tryOpenStore(runStartupMaintenance: true);
@@ -671,6 +675,21 @@ class AppState extends ChangeNotifier {
     i18n.setLanguage(langSetting);
     if (persistUiPrefs) {
       AppUiPrefs.update((p) => p['language'] = langSetting, _environment);
+    }
+    notifyListeners();
+  }
+
+  void setScreenshotKey(bool enabled) {
+    if (screenshotKey == enabled) return;
+    screenshotKey = enabled;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) {
+        if (enabled) {
+          p['screenshot_key'] = true;
+        } else {
+          p.remove('screenshot_key');
+        }
+      }, _environment);
     }
     notifyListeners();
   }

@@ -1,7 +1,7 @@
 name: maprisma_ai_monitor_core
 description: Pure-Dart core for Maprisma AI Monitor (SQLite v3 work log store, privacy sanitizing, MCP server, agent connector, reports, and view model).
 publish_to: none
-version: 0.2.0
+version: 0.2.1
 
 environment:
   sdk: '>=3.8.0 <4.0.0'

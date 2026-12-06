@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -10,13 +11,18 @@ import 'package:maprisma_core_kit/desktop.dart'
         parseWindowSize,
         readDesktopLook,
         tiledByMaprismaTiling;
-import 'package:maprisma_core_kit/files.dart' show PrivateFolder;
 import 'package:maprisma_core_kit/screenshot.dart'
-    show freeScreenshotName, screenshotFolder, screenshotStamp;
+    show
+        homeShort,
+        saveScreenshot,
+        saveScreenshotNote,
+        screenshotFolder,
+        screenshotNoteLimit;
 import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
 
 import 'app_state.dart';
+import 'i18n.dart';
 import 'pages/help_page.dart';
 import 'pages/history_page.dart';
 import 'pages/map_page.dart';
@@ -39,6 +45,7 @@ class AiMonitorApp extends StatefulWidget {
     this.followWindowStyle = true,
     this.followDesktopLook = true,
     this.enableWindowKeepers = true,
+    this.screenshots,
   });
 
   final AppState state;
@@ -46,23 +53,30 @@ class AiMonitorApp extends StatefulWidget {
   final bool followDesktopLook;
   final bool enableWindowKeepers;
 
+  /// Optional folder override for F12 screenshots (used in tests).
+  final String? screenshots;
+
   @override
   State<AiMonitorApp> createState() => _AiMonitorAppState();
 }
 
 class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver {
   final GlobalKey _shotKey = GlobalKey();
+  final GlobalKey<NavigatorState> _navigator = GlobalKey<NavigatorState>();
+  final GlobalKey<ScaffoldMessengerState> _messenger = GlobalKey<ScaffoldMessengerState>();
   late final EscFallback _esc;
   WindowStyleWatcher? _windowStyle;
   WindowSizeKeeper? _sizeKeeper;
   Timer? _lookTimer;
   Map<String, dynamic> _desktopLook = const {};
   bool? _lastDarkTitlebar;
+  bool _shooting = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_f12);
 
     _esc = EscFallback(
       onClose: AppWindow.hide,
@@ -140,6 +154,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_f12);
     _sizeKeeper?.flush();
     _sizeKeeper?.dispose();
     _lookTimer?.cancel();
@@ -149,30 +164,79 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     super.dispose();
   }
 
-  Future<void> _captureF12Screenshot() async {
+  bool _f12(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.f12) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed ||
+        keys.isShiftPressed ||
+        keys.isAltPressed ||
+        keys.isMetaPressed) {
+      return false;
+    }
+    if (!widget.state.screenshotKey) return false;
+    unawaited(takeScreenshot());
+    return true;
+  }
+
+  void _toast(String text) {
+    _messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  static String _why(Object error) => switch (error) {
+    FileSystemException(:final osError?) => osError.message,
+    FileSystemException(:final message) => message,
+    _ => '$error',
+  };
+
+  Future<void> takeScreenshot() async {
+    if (_shooting) return;
+    _shooting = true;
+    final i18n = widget.state.i18n;
+    String path;
     try {
-      final boundary =
-          _shotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (boundary == null) return;
-      final image = await boundary.toImage(pixelRatio: 1.0);
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
-      if (data == null) return;
-      final dirPath = screenshotFolder(appName: 'Maprisma AI Monitor');
-      final folder = PrivateFolder.open(dirPath);
-      try {
-        folder.restrictToOwner();
-        final name = freeScreenshotName(
-          folder,
-          screenshotStamp(DateTime.now()),
-          filePrefix: 'ai-monitor',
-        );
-        folder.writeNew(name, data.buffer.asUint8List());
-      } finally {
-        folder.close();
+      final boundary = _shotKey.currentContext?.findRenderObject();
+      if (boundary is! RenderRepaintBoundary ||
+          !boundary.hasSize ||
+          boundary.size.isEmpty) {
+        throw StateError('empty');
       }
-    } on Object {
-      // Screenshot capture is best-effort.
+      final image = await boundary.toImage(
+        pixelRatio: View.of(context).devicePixelRatio,
+      );
+      final ByteData? png;
+      try {
+        png = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
+      if (png == null) throw StateError('empty');
+      path = saveScreenshot(
+        widget.screenshots ?? screenshotFolder(appName: appDisplayName),
+        png.buffer.asUint8List(),
+        filePrefix: 'maprisma-ai-monitor',
+      );
+    } on Object catch (e) {
+      _shooting = false;
+      if (mounted) _toast(i18n.tr('shotFailed', [_why(e)]));
+      return;
+    }
+    try {
+      final where = _navigator.currentContext;
+      if (where != null && where.mounted) {
+        final note = await showDialog<String>(
+          context: where,
+          builder: (_) => ScreenshotNoteDialog(path: path, i18n: i18n),
+        );
+        try {
+          saveScreenshotNote(path, note ?? '');
+        } on Object catch (e) {
+          if (mounted) _toast(i18n.tr('shotNoteFailed', [_why(e)]));
+        }
+      }
+    } finally {
+      _shooting = false;
     }
   }
 
@@ -198,6 +262,8 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     return MaterialApp(
       title: appDisplayName,
       debugShowCheckedModeBanner: false,
+      navigatorKey: _navigator,
+      scaffoldMessengerKey: _messenger,
       theme: activeTheme ?? lightTheme,
       darkTheme: activeTheme ?? darkTheme,
       themeMode: hasDesktopBg ? ThemeMode.light : ThemeMode.system,
@@ -206,17 +272,12 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
         if (!hasDesktopBg) {
           _syncTitlebar(Theme.of(context).brightness);
         }
-        return _esc.wrap(
-          RepaintBoundary(
-            key: _shotKey,
-            child: child ?? const SizedBox.shrink(),
-          ),
+        return RepaintBoundary(
+          key: _shotKey,
+          child: _esc.wrap(child ?? const SizedBox.shrink()),
         );
       },
-      home: AiMonitorShell(
-        state: widget.state,
-        onScreenshot: _captureF12Screenshot,
-      ),
+      home: AiMonitorShell(state: widget.state),
     );
   }
 
@@ -267,10 +328,6 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
 
   KeyEventResult _handleKey(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.f12) {
-      widget.onScreenshot?.call();
-      return KeyEventResult.handled;
-    }
     if (_isTypingInTextField()) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.backspace) {
       if (widget.state.goBack()) return KeyEventResult.handled;
@@ -415,4 +472,63 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
       },
     );
   }
+}
+
+/// "Screenshot saved": shows the saved path and an optional note field (Done, Enter, Esc keep the text).
+class ScreenshotNoteDialog extends StatefulWidget {
+  const ScreenshotNoteDialog({super.key, required this.path, required this.i18n});
+
+  final String path;
+  final AiMonitorI18n i18n;
+
+  @override
+  State<ScreenshotNoteDialog> createState() => _ScreenshotNoteDialogState();
+}
+
+class _ScreenshotNoteDialogState extends State<ScreenshotNoteDialog> {
+  final _note = TextEditingController();
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  void _done() => Navigator.pop(context, _note.text);
+
+  @override
+  Widget build(BuildContext context) => PopScope<String>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _done();
+    },
+    child: AlertDialog(
+      title: Text(widget.i18n.tr('shotSaved')),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(widget.i18n.tr('shotSavedAs', [homeShort(widget.path)])),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('screenshot-note'),
+              controller: _note,
+              autofocus: true,
+              maxLength: screenshotNoteLimit,
+              decoration: InputDecoration(
+                hintText: widget.i18n.tr('shotNote'),
+                counterText: '',
+              ),
+              onSubmitted: (_) => _done(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(onPressed: _done, child: Text(widget.i18n.tr('shotDone'))),
+      ],
+    ),
+  );
 }

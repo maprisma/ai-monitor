@@ -126,6 +126,48 @@ void main() {
     expect(state.agentById('claude')!['connected'], isFalse);
   });
 
+  testWidgets('Map page renders cleanly with centered geometry at 420x700 and 1920x1080', (tester) async {
+    final state = makeState();
+    addTearDown(state.dispose);
+
+    // Small / narrow layout (420x700): tight vertical fit, zero wasted top band.
+    await pumpAtSize(tester, const Size(420, 700), state);
+    expect(tester.takeException(), isNull);
+    final narrowCanvas = tester.getRect(find.byKey(const ValueKey('map-canvas')));
+    final narrowHub = tester.getRect(find.byKey(const ValueKey('map-hub')));
+    expect(narrowHub.center.dx, closeTo(narrowCanvas.center.dx, 1.0));
+    final firstAgentId = state.agents.first['id'] as String;
+    final narrowTopNode = tester.getRect(find.byKey(ValueKey('map-node-$firstAgentId')));
+    expect(narrowTopNode.top - narrowCanvas.top, inInclusiveRange(10.0, 28.0));
+    for (final a in state.agents) {
+      final r = tester.getRect(find.byKey(ValueKey('map-node-${a['id']}')));
+      expect(r.left, greaterThanOrEqualTo(narrowCanvas.left - 0.5));
+      expect(r.right, lessThanOrEqualTo(narrowCanvas.right + 0.5));
+      expect(r.top, greaterThanOrEqualTo(narrowCanvas.top - 0.5));
+      expect(r.bottom, lessThanOrEqualTo(narrowCanvas.bottom + 0.5));
+    }
+    expect(find.text(state.i18n.tr('mapNoSelection')), findsOneWidget);
+
+    // Maximized / wide layout (1920x1080): centered row <=1280px, ring capped at 180px, centered vertically.
+    await pumpAtSize(tester, const Size(1920, 1080), state);
+    expect(tester.takeException(), isNull);
+    final wideCanvas = tester.getRect(find.byKey(const ValueKey('map-canvas')));
+    final wideHub = tester.getRect(find.byKey(const ValueKey('map-hub')));
+    final wideTopNode = tester.getRect(find.byKey(ValueKey('map-node-$firstAgentId')));
+    expect(wideCanvas.height, greaterThan(700));
+    expect(wideCanvas.left, greaterThanOrEqualTo((1920 - 1280) / 2));
+    expect(wideHub.center.dx, closeTo(wideCanvas.center.dx, 1.0));
+    expect((wideHub.center.dy - wideCanvas.center.dy).abs(), lessThan(20.0));
+    expect(wideHub.center.dy - wideTopNode.center.dy, closeTo(180.0, 1.0));
+    for (final a in state.agents) {
+      final r = tester.getRect(find.byKey(ValueKey('map-node-${a['id']}')));
+      expect(r.left, greaterThanOrEqualTo(wideCanvas.left - 0.5));
+      expect(r.right, lessThanOrEqualTo(wideCanvas.right + 0.5));
+      expect(r.top, greaterThanOrEqualTo(wideCanvas.top - 0.5));
+      expect(r.bottom, lessThanOrEqualTo(wideCanvas.bottom + 0.5));
+    }
+  });
+
   test('unfocused visible window keeps polling DB but never scans agent configs', () {
     final state = makeState();
     addTearDown(state.dispose);

@@ -99,7 +99,8 @@ double pointDistance(double ax, double ay, double bx, double by) {
   return math.sqrt(dx * dx + dy * dy);
 }
 
-/// Responsive hub, node, ring, and drag-reach geometry for a Map canvas.
+/// Responsive hub, node, ring, label, padding, height, and drag-reach geometry
+/// for a Map canvas.
 typedef MapGeometry = ({
   double cx,
   double cy,
@@ -107,25 +108,48 @@ typedef MapGeometry = ({
   double nodeD,
   double ringR,
   double reach,
+  double labelW,
+  double pad,
+  double height,
 });
 
-MapGeometry computeMapGeometry(double width, double height, {double unit = 1.0}) {
+MapGeometry computeMapGeometry(
+  double width,
+  double height, {
+  double unit = 1.0,
+  double labelH = 0.0,
+  bool fit = false,
+}) {
   final u = unit > 0 ? unit : 1.0;
   final w = width < 0 ? 0.0 : width;
   final h = height < 0 ? 0.0 : height;
-  final side = math.min(w, h);
+  final side = fit ? w : math.min(w, h);
   final hubR = math.max(36 * u, math.min(56 * u, side * 0.12));
   final nodeD = math.max(40 * u, math.min(54 * u, side * 0.135));
-  final reach = math.max(0.0, side / 2 - nodeD / 2);
-  final outside = math.max(18 * u, hubR * 0.6 + 6 * u);
-  final ringR = math.max(hubR + nodeD, reach - outside);
+  final labelW = math.max(96 * u, 2.4 * nodeD);
+  final pad = math.max(14 * u, 0.3 * nodeD);
+  final minR = hubR + nodeD;
+  final maxR = 180 * u;
+  final rW = (w - 2 * pad) / 2 - labelW / 2;
+  final rH = fit ? double.infinity : (h - 2 * pad - nodeD - labelH) / 2;
+  final ringR = math.max(minR, math.min(maxR, math.min(rW, rH)));
+  final outH = fit ? 2 * ringR + nodeD + labelH + 2 * pad : h;
+  final cx = w / 2;
+  final cy = outH / 2 - labelH / 2;
+  final reach = math.max(
+    0.0,
+    math.min(math.min(cx, w - cx), math.min(cy, outH - cy)) - nodeD / 2,
+  );
   return (
-    cx: w / 2,
-    cy: h / 2,
+    cx: cx,
+    cy: cy,
     hubR: hubR,
     nodeD: nodeD,
     ringR: ringR,
     reach: reach,
+    labelW: labelW,
+    pad: pad,
+    height: outH,
   );
 }
 
