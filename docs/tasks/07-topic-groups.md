@@ -172,8 +172,8 @@ group id. Both test suites run it, so Dart and Python assign identically.
 - Core `reports.dart`: `statsReport(group:)` with `by_group`,
   `daily[].by_group`, `group_weekly` `[{week, active_seconds, by_group}]`,
   `group_agent` `[{group, agent, works, active_seconds, cost_usd}]`,
-  `group_trend` `[{group, seconds, previous_seconds, delta_seconds}]` (empty
-  for "all"), `groups` (display info); Markdown "By group"; CSV export
+  `group_trend` `[{group, seconds, previous_seconds, delta_seconds}]` (for
+  "all": last 30 days vs the 30 before, §10), `groups` (display info); Markdown "By group"; CSV export
   (`csvColumns`, RFC 4180, CRLF, `'` formula guard, group column = shown name).
 - MCP 0.2.0: `group` on `work_list` / `work_report`, `group_by: "group"`.
 - App: Settings › Topic groups (incl. "Reset to default grouping" with a
@@ -267,3 +267,14 @@ group id. Both test suites run it, so Dart and Python assign identically.
    also carries the rule's old `{field, match, text}` and is refused if the rule
    at that index no longer matches it.
 5. **"Customised" state** comes from the current config only (no sticky fallback).
+
+## 10. Stats "all": This period vs last (Uwe, 2026-12-06)
+
+For the range "all", `group_trend` is no longer empty: it compares the **last 30
+days** (today and the 29 days before, local time, same day boundaries as the 30-day
+range) with the **30 days before that**. Same fields `{group, seconds,
+previous_seconds, delta_seconds}` and sorting as for the other ranges, and the
+group filter applies. The card title adds the window, e.g. "This period vs last
+(last 30 days)", replacing the old "not for all" note. Markdown export follows.
+MCP `work_report` returns the same `group_trend` for "all". New strings in all 8
+languages.
