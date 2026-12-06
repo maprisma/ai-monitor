@@ -73,6 +73,7 @@ class AppState extends ChangeNotifier {
   int? pendingRetentionDays;
   int pendingRetentionPruneCount = 0;
   String? confirmDeleteTopicHex;
+  String? confirmDeleteGroupId;
 
   // Window visibility (agents are NEVER scanned while hidden/inactive)
   bool _windowVisible = true;
@@ -104,16 +105,29 @@ class AppState extends ChangeNotifier {
   String? topicMessage;
   bool topicError = false;
 
+  // Topic groups (task 07)
+  TopicGroups topicGroups = TopicGroups.defaults();
+  String? groupMessage;
+  bool groupError = false;
+  String? editingGroupId;
+
   // History page state
   int historyDays = 30;
   String? historyTopic;
   String? historyAgent;
+  String? historyGroup;
+  bool sortOpen = false;
+  List<Map<String, Object?>> uncategorisedTopics = const [];
   List<Map<String, Object?>> historyDaysData = const [];
   List<String> knownTopics = const [];
   List<String> knownAgents = const [];
 
   // Stats page state
   String statsPeriod = '7d';
+  String? statsGroup;
+
+  /// Daily chart colouring: `agent` or `group` (remembered in the UI prefs).
+  String statsColorBy = 'agent';
   Map<String, Object?> statsData = const {
     'period': '7d',
     'totals': <String, Object?>{},
@@ -177,6 +191,8 @@ class AppState extends ChangeNotifier {
       if (savedLang is String && savedLang.isNotEmpty) {
         i18n.setLanguage(savedLang);
       }
+      final colorBy = prefs['stats_color_by'];
+      if (colorBy == 'group' || colorBy == 'agent') statsColorBy = colorBy as String;
     }
 
     _tryOpenStore(runStartupMaintenance: true);
@@ -241,6 +257,7 @@ class AppState extends ChangeNotifier {
     pendingRetentionDays = null;
     pendingRetentionPruneCount = 0;
     confirmDeleteTopicHex = null;
+    confirmDeleteGroupId = null;
   }
 
   void setWindowActive(bool active) =>
@@ -271,6 +288,8 @@ class AppState extends ChangeNotifier {
     tab = next;
     settingsOpen = false;
     helpOpen = false;
+    sortOpen = false;
+    historyMessage = null;
     clearConfirmPrompts();
     if (next == MonitorTab.history) _reloadHistory();
     if (next == MonitorTab.stats) _reloadStats();
@@ -282,6 +301,7 @@ class AppState extends ChangeNotifier {
     settingsOpen = true;
     settingsMessage = null;
     topicMessage = null;
+    groupMessage = null;
     clearConfirmPrompts();
     _reloadSettingsAndTopics();
     notifyListeners();
@@ -308,6 +328,11 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return true;
     }
+    if (tab == MonitorTab.history && sortOpen) {
+      sortOpen = false;
+      notifyListeners();
+      return true;
+    }
     if (tab == MonitorTab.map && selectedAgentId != null) {
       selectedAgentId = null;
       guideOpen = false;
@@ -319,7 +344,10 @@ class AppState extends ChangeNotifier {
   }
 
   bool get hasSidePage =>
-      helpOpen || settingsOpen || (tab == MonitorTab.map && selectedAgentId != null);
+      helpOpen ||
+      settingsOpen ||
+      (tab == MonitorTab.history && sortOpen) ||
+      (tab == MonitorTab.map && selectedAgentId != null);
 
   void selectAgent(String? id) {
     selectedAgentId = id;
@@ -427,6 +455,7 @@ class AppState extends ChangeNotifier {
   void _reloadWorkData({required bool forcePageRefresh}) {
     final s = _store;
     billing = readBilling(configPath: _configPath, environment: _environment);
+    _reloadGroups();
     if (s == null) return;
     try {
       today = todayReport(s);
@@ -444,7 +473,21 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void _reloadGroups() {
+    topicGroups = readTopicGroups(configPath: _configPath, environment: _environment);
+    if (historyGroup != null && !topicGroups.knows(historyGroup!)) historyGroup = null;
+    if (statsGroup != null && !topicGroups.knows(statsGroup!)) statsGroup = null;
+    if (editingGroupId != null && topicGroups.byId(editingGroupId!) == null) {
+      editingGroupId = null;
+    }
+    if (confirmDeleteGroupId != null &&
+        topicGroups.byId(confirmDeleteGroupId!) == null) {
+      confirmDeleteGroupId = null;
+    }
+  }
+
   void _reloadSettingsAndTopics() {
+    _reloadGroups();
     final snap = readSettings(configPath: _configPath, environment: _environment);
     retentionDays = snap.retentionDays;
     allowAgentsReadHistory = snap.agentsReadHistory;
@@ -498,7 +541,16 @@ class AppState extends ChangeNotifier {
         days: historyDays,
         topic: historyTopic,
         agent: historyAgent,
+        group: historyGroup,
       );
+      final uncat = s.report(
+        days: historyDays,
+        groupBy: 'topic',
+        group: uncategorisedGroupId,
+      );
+      uncategorisedTopics = (uncat['groups'] as List? ?? const [])
+          .cast<Map<String, Object?>>();
+      if (uncategorisedTopics.isEmpty) sortOpen = false;
       knownTopics = collectFilterValues(historyDaysData, 'topic', knownTopics);
       knownAgents = collectFilterValues(historyDaysData, 'agent', knownAgents);
     } on Object {
@@ -509,12 +561,12 @@ class AppState extends ChangeNotifier {
   void _reloadStats() {
     final s = _store;
     if (s == null) return;
-    if (statsPeriod == '7d') {
+    if (statsPeriod == '7d' && statsGroup == null) {
       statsData = stats7;
       return;
     }
     try {
-      statsData = statsReport(s, period: statsPeriod);
+      statsData = statsReport(s, period: statsPeriod, group: statsGroup);
     } on Object {
       // Keep prior view on transient busy error.
     }
@@ -861,8 +913,15 @@ class AppState extends ChangeNotifier {
     bool clearTopic = false,
     String? agent,
     bool clearAgent = false,
+    String? group,
+    bool clearGroup = false,
   }) {
     if (days != null) historyDays = days;
+    if (clearGroup) {
+      historyGroup = null;
+    } else if (group != null) {
+      historyGroup = group;
+    }
     if (clearTopic) {
       historyTopic = null;
     } else if (topic != null) {
@@ -915,6 +974,250 @@ class AppState extends ChangeNotifier {
       final path = exportReport(
         s,
         days: historyDays,
+        groupLabel: (id, _) => groupName(id),
+        targetDir: targetDir,
+        environment: _environment,
+      );
+      exportMessage = i18n.tr('savedTo', [path]);
+      exportError = false;
+    } on ReportError catch (e) {
+      exportMessage = i18n.tr('saveFailed', [e.message]);
+      exportError = true;
+    } on Object catch (e) {
+      exportMessage = i18n.tr('saveFailed', [e.toString()]);
+      exportError = true;
+    }
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ Topic groups
+
+  /// Shown name of a group id: the user's name, else the translated default
+  /// name, else the id.
+  String groupName(String id) {
+    if (id == uncategorisedGroupId) return i18n.tr('groupUncategorised');
+    final g = topicGroups.byId(id);
+    if (g != null && g.name.isNotEmpty) return g.name;
+    if (defaultGroupOf(id) != null) {
+      return i18n.tr('group${id[0].toUpperCase()}${id.substring(1)}');
+    }
+    return id;
+  }
+
+  /// ARGB colour of a group id (configured, default or palette colour).
+  int groupColorValue(String? id) {
+    final hex = topicGroups.info(id ?? uncategorisedGroupId).color;
+    return 0xff000000 | (int.tryParse(hex.substring(1), radix: 16) ?? 0x6e738d);
+  }
+
+  String groupIconName(String? id) => topicGroups.info(id ?? uncategorisedGroupId).icon;
+
+  /// Group ids in display order, Uncategorised last.
+  List<String> get groupIdsWithUncategorised => [
+    ...topicGroups.ids,
+    uncategorisedGroupId,
+  ];
+
+  bool _updateGroups(
+    void Function(TopicGroups g) change, {
+    String? message,
+  }) {
+    try {
+      topicGroups = updateTopicGroups(
+        change,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      groupError = false;
+      groupMessage = message ?? i18n.tr('settingsSaved');
+      _afterGroupsChanged();
+      return true;
+    } on SettingsError catch (e) {
+      groupError = true;
+      groupMessage = e.message;
+    } on Object catch (e) {
+      groupError = true;
+      groupMessage = e.toString();
+    }
+    notifyListeners();
+    return false;
+  }
+
+  void _afterGroupsChanged() {
+    _reloadWorkData(forcePageRefresh: true);
+    _reloadSettingsAndTopics();
+    _lastFileStamp = _computeFileStamp();
+    notifyListeners();
+  }
+
+  void toggleGroupEditor(String id) {
+    clearConfirmPrompts();
+    editingGroupId = editingGroupId == id ? null : id;
+    notifyListeners();
+  }
+
+  /// Add a user group; returns `true` on success.
+  bool addGroup(String name) {
+    clearConfirmPrompts();
+    if (cleanGroupName(name).isEmpty) {
+      groupError = true;
+      groupMessage = i18n.tr('groupNameMissing');
+      notifyListeners();
+      return false;
+    }
+    String? newId;
+    final ok = _updateGroups((g) => newId = g.addGroup(name));
+    if (ok) {
+      editingGroupId = newId;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  bool renameGroup(String id, String name) {
+    clearConfirmPrompts();
+    final g = topicGroups.byId(id);
+    if (g == null) return false;
+    if (cleanGroupName(name).isEmpty && !g.isDefaultId) {
+      groupError = true;
+      groupMessage = i18n.tr('groupNameMissing');
+      notifyListeners();
+      return false;
+    }
+    return _updateGroups((g) => g.rename(id, name));
+  }
+
+  void setGroupColor(String id, String color) =>
+      _updateGroups((g) => g.setColor(id, color));
+
+  void setGroupIcon(String id, String icon) =>
+      _updateGroups((g) => g.setIcon(id, icon));
+
+  void moveGroup(String id, int delta) {
+    clearConfirmPrompts();
+    _updateGroups((g) => g.move(id, delta));
+  }
+
+  /// Two-step delete of a group (its topics become Uncategorised).
+  void requestOrConfirmDeleteGroup(String id) {
+    if (confirmDeleteGroupId != id) {
+      clearConfirmPrompts();
+      confirmDeleteGroupId = id;
+      notifyListeners();
+      return;
+    }
+    clearConfirmPrompts();
+    final name = groupName(id);
+    _updateGroups(
+      (g) => g.delete(id),
+      message: i18n.tr('groupDeletedMsg', [name]),
+    );
+  }
+
+  /// Pin [topic] to [groupId] ("Put into group…", Sort now, Topics picker), or
+  /// unpin it when [groupId] is `null`/empty (back to the rules).
+  void pinTopicToGroup(String topic, String? groupId) {
+    clearConfirmPrompts();
+    final target = (groupId == null || groupId.isEmpty) ? null : groupId;
+    final ok = _updateGroups(
+      (g) => g.pinTopic(topic, target),
+      message: target == null
+          ? i18n.tr('settingsSaved')
+          : i18n.tr('pinnedMsg', [topic, groupName(target)]),
+    );
+    if (ok) {
+      topicError = false;
+      topicMessage = groupMessage;
+      historyMessage = groupMessage;
+      notifyListeners();
+    }
+  }
+
+  /// Message shown on the History page after "Put into group…" / Sort now.
+  String? historyMessage;
+
+  /// Add (or with [index], replace) a rule; returns a readable problem or `null`.
+  String? saveRule(String id, String field, String match, String text, {int? index}) {
+    final problem = validateRule(field, match, text);
+    if (problem != null) {
+      return match == 'regex' && cleanRuleText(text) != null
+          ? i18n.tr('ruleInvalidRegex')
+          : i18n.tr('ruleTextLength');
+    }
+    final ok = _updateGroups((g) {
+      if (index == null) {
+        g.addRule(id, field, match, text);
+      } else {
+        g.editRule(id, index, field, match, text);
+      }
+    });
+    return ok ? null : groupMessage;
+  }
+
+  void removeRule(String id, int index) =>
+      _updateGroups((g) => g.removeRule(id, index));
+
+  /// "Reset to default grouping": removes `topic_groups` from config.json
+  /// (other keys kept) and regroups History/Stats at once. Returns success.
+  bool resetGroupsToDefault() {
+    clearConfirmPrompts();
+    try {
+      resetTopicGroups(configPath: _configPath, environment: _environment);
+      editingGroupId = null;
+      groupError = false;
+      groupMessage = i18n.tr('groupsResetDone');
+      _afterGroupsChanged();
+      return true;
+    } on SettingsError catch (e) {
+      groupError = true;
+      groupMessage = e.message;
+    } on Object catch (e) {
+      groupError = true;
+      groupMessage = e.toString();
+    }
+    notifyListeners();
+    return false;
+  }
+
+  void openSort() {
+    clearConfirmPrompts();
+    sortOpen = true;
+    notifyListeners();
+  }
+
+  void closeSort() {
+    sortOpen = false;
+    notifyListeners();
+  }
+
+  void setStatsGroup(String? id) {
+    statsGroup = (id == null || id.isEmpty) ? null : id;
+    _reloadStats();
+    notifyListeners();
+  }
+
+  void setStatsColorBy(String mode) {
+    if (mode != 'agent' && mode != 'group') return;
+    statsColorBy = mode;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) => p['stats_color_by'] = mode, _environment);
+    }
+    notifyListeners();
+  }
+
+  /// Save the History view (same filters) as CSV in Documents/AI Monitor.
+  void exportHistoryCsv({String? targetDir}) {
+    final s = _store;
+    if (s == null) return;
+    try {
+      final path = exportReport(
+        s,
+        days: historyDays,
+        fmt: 'csv',
+        topic: historyTopic,
+        agent: historyAgent,
+        group: historyGroup,
+        groupLabel: (id, _) => groupName(id),
         targetDir: targetDir,
         environment: _environment,
       );

@@ -15,12 +15,26 @@ class WorkCard extends StatefulWidget {
     required this.i18n,
     this.liveSecondsOverride,
     this.initiallyExpanded = false,
+    this.groupColor,
+    this.groupName,
+    this.groupChoices = const [],
+    this.onPutIntoGroup,
   });
 
   final Map<String, Object?> work;
   final AiMonitorI18n i18n;
   final int? liveSecondsOverride;
   final bool initiallyExpanded;
+
+  /// Colour and name of the work's topic group (task 07); the topic chip shows them.
+  final Color? groupColor;
+  final String? groupName;
+
+  /// Groups offered by the topic chip's "Put into group…" menu (id, label).
+  final List<(String, Widget)> groupChoices;
+
+  /// Called with the chosen group id; pins the topic (always, also past tasks).
+  final ValueChanged<String>? onPutIntoGroup;
 
   @override
   State<WorkCard> createState() => _WorkCardState();
@@ -105,7 +119,7 @@ class _WorkCardState extends State<WorkCard> {
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _ChipTag(label: topic, color: scheme.surfaceContainerHighest),
+                  _topicChip(context, topic, scheme),
                   if (agent != null && agent.isNotEmpty)
                     _ChipTag(
                       label: agent,
@@ -158,12 +172,74 @@ class _WorkCardState extends State<WorkCard> {
   }
 }
 
+extension on _WorkCardState {
+  Widget _topicChip(BuildContext context, String topic, ColorScheme scheme) {
+    final dot = widget.groupColor;
+    final chip = _ChipTag(
+      label: topic,
+      color: dot != null
+          ? dot.withValues(alpha: 0.18)
+          : scheme.surfaceContainerHighest,
+      leadingColor: dot,
+      textColor: dot != null ? scheme.onSurface : null,
+    );
+    final onPick = widget.onPutIntoGroup;
+    if (onPick == null || widget.groupChoices.isEmpty) {
+      return widget.groupName == null
+          ? chip
+          : Tooltip(message: widget.groupName!, child: chip);
+    }
+    final i18n = widget.i18n;
+    return PopupMenuButton<String>(
+      key: ValueKey('topic-chip-${widget.work['id']}'),
+      tooltip: '${widget.groupName ?? ''} · ${i18n.tr('putIntoGroup')}',
+      onSelected: onPick,
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                i18n.tr('putIntoGroup'),
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const SizedBox(height: 2),
+              SizedBox(
+                width: 240,
+                child: Text(
+                  i18n.tr('putIntoGroupHint'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        for (final (id, label) in widget.groupChoices)
+          PopupMenuItem<String>(
+            key: ValueKey('put-into-$id'),
+            value: id,
+            child: label,
+          ),
+      ],
+      child: chip,
+    );
+  }
+}
+
 class _ChipTag extends StatelessWidget {
-  const _ChipTag({required this.label, required this.color, this.textColor});
+  const _ChipTag({
+    required this.label,
+    required this.color,
+    this.textColor,
+    this.leadingColor,
+  });
 
   final String label;
   final Color color;
   final Color? textColor;
+  final Color? leadingColor;
 
   @override
   Widget build(BuildContext context) {
@@ -173,11 +249,26 @@ class _ChipTag extends StatelessWidget {
         color: color,
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: textColor ?? Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (leadingColor != null) ...[
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: leadingColor, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 5),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: textColor ?? Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

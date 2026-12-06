@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart';
 
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+
 import '../app_state.dart';
 import '../i18n.dart';
+import '../widgets/group_visuals.dart';
+import 'topic_groups_section.dart';
 
 /// Settings page built with `maprisma_ui` COSMIC-style settings primitives.
 ///
@@ -243,6 +247,8 @@ class MonitorSettingsPage extends StatelessWidget {
                 ),
           ],
         ),
+        // Topic groups (task 07)
+        TopicGroupsSection(state: state, disabled: configBlocked),
       ],
     );
   }
@@ -274,13 +280,35 @@ class _TopicRowItem extends StatelessWidget {
         SettingsItem(
           title: row.topic,
           description: subtitle,
-          trailing: Switch(
-            key: ValueKey('topic-switch-${row.id}'),
-            value: !row.muted,
-            onChanged: disabled
-                ? null
-                : (recorded) =>
-                    state.setTopicRecordedByHex(row.id, recorded: recorded),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Switch(
+                key: ValueKey('topic-switch-${row.id}'),
+                value: !row.muted,
+                onChanged: disabled
+                    ? null
+                    : (recorded) =>
+                        state.setTopicRecordedByHex(row.id, recorded: recorded),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Row(
+            children: [
+              Text(
+                '${i18n.tr('groupPicker')}:',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: _TopicGroupPicker(row: row, state: state, disabled: disabled),
+              ),
+            ],
           ),
         ),
         if (row.muted && row.works > 0)
@@ -317,6 +345,69 @@ class _TopicRowItem extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Group picker of a Topics row: "Automatic (group by rules)" or a pinned group.
+class _TopicGroupPicker extends StatelessWidget {
+  const _TopicGroupPicker({
+    required this.row,
+    required this.state,
+    required this.disabled,
+  });
+
+  final TopicRow row;
+  final AppState state;
+  final bool disabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final groups = state.topicGroups;
+    final pinned = groups.pinnedGroupOf(row.key);
+    // What the rules alone give for this topic (title/agent rules aside).
+    final auto = TopicGroups(
+      groups.groups
+          .map((g) => TopicGroup(id: g.id, rules: g.rules))
+          .toList(),
+    ).groupOf(topic: row.key);
+    return Tooltip(
+      message: i18n.tr('groupPickerTip'),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          key: ValueKey('topic-group-${row.id}'),
+          value: pinned ?? '',
+          isDense: true,
+          isExpanded: true,
+          items: [
+            DropdownMenuItem<String>(
+              value: '',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GroupDot(color: Color(state.groupColorValue(auto))),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      i18n.tr('groupAuto', [state.groupName(auto)]),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            for (final id in groups.ids)
+              DropdownMenuItem<String>(
+                value: id,
+                child: GroupLabel(state: state, id: id),
+              ),
+          ],
+          onChanged: disabled
+              ? null
+              : (v) => state.pinTopicToGroup(row.topic, (v == null || v.isEmpty) ? null : v),
+        ),
+      ),
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
+import '../widgets/group_visuals.dart';
 import '../widgets/work_card.dart';
 
 /// History page: span/topic/agent filters, per-day 2-lane timeline bars,
@@ -91,6 +92,32 @@ class HistoryPage extends StatelessWidget {
                       ),
                     ),
                   ),
+                  SizedBox(
+                    key: const ValueKey('history-group-filter'),
+                    width: 190,
+                    child: DropdownButtonFormField<String?>(
+                      key: ValueKey(
+                        'hgf-${state.historyGroup}-${state.topicGroups.ids.join(',')}',
+                      ),
+                      isExpanded: true,
+                      initialValue: state.historyGroup,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(i18n.tr('allGroups'), overflow: TextOverflow.ellipsis),
+                        ),
+                        ...groupMenuItems(state),
+                      ],
+                      onChanged: (v) => state.setHistoryFilters(
+                        group: v,
+                        clearGroup: v == null,
+                      ),
+                    ),
+                  ),
                   OutlinedButton.icon(
                     onPressed: days.isEmpty
                         ? null
@@ -108,13 +135,42 @@ class HistoryPage extends StatelessWidget {
                     icon: const Icon(Icons.copy, size: 16),
                     label: Text(i18n.tr('copyAsText')),
                   ),
-                  FilledButton.tonalIcon(
-                    onPressed: state.exportHistoryMarkdown,
-                    icon: const Icon(Icons.save_alt, size: 16),
-                    label: Text(i18n.tr('save')),
+                  Tooltip(
+                    message: i18n.tr('saveMarkdownTip'),
+                    child: FilledButton.tonalIcon(
+                      onPressed: state.exportHistoryMarkdown,
+                      icon: const Icon(Icons.save_alt, size: 16),
+                      label: Text(i18n.tr('save')),
+                    ),
+                  ),
+                  Tooltip(
+                    message: i18n.tr('saveCsvTip'),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('history-save-csv'),
+                      onPressed: state.exportHistoryCsv,
+                      icon: const Icon(Icons.table_chart_outlined, size: 16),
+                      label: Text(i18n.tr('saveCsv')),
+                    ),
                   ),
                 ],
               ),
+              if (state.uncategorisedTopics.isNotEmpty && !state.sortOpen) ...[
+                const SizedBox(height: 10),
+                _UncategorisedBanner(state: state),
+              ],
+              if (state.sortOpen) ...[
+                const SizedBox(height: 10),
+                _SortList(state: state),
+              ],
+              if (state.historyMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  state.historyMessage!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: state.groupError ? scheme.error : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               if (state.exportMessage != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -221,11 +277,7 @@ class _DayHistorySection extends StatelessWidget {
                   for (final w in works)
                     SizedBox(
                       width: cardWidth,
-                      child: WorkCard(
-                        key: ValueKey('hist-${w['id']}'),
-                        work: w,
-                        i18n: state.i18n,
-                      ),
+                      child: _card(w),
                     ),
                 ],
               );
@@ -234,13 +286,167 @@ class _DayHistorySection extends StatelessWidget {
         else
           for (var i = 0; i < works.length; i++) ...[
             if (i > 0) const SizedBox(height: 8),
-            WorkCard(
-              key: ValueKey('hist-${works[i]['id']}'),
-              work: works[i],
-              i18n: state.i18n,
-            ),
+            _card(works[i]),
           ],
       ],
+    );
+  }
+}
+
+extension on _DayHistorySection {
+  Widget _card(Map<String, Object?> w) {
+    final groupId = groupIdOf(w);
+    final rawTopic = (w['topic'] ?? '').toString();
+    final topic = rawTopic.isEmpty ? defaultTopic : rawTopic;
+    return WorkCard(
+      key: ValueKey('hist-${w['id']}'),
+      work: w,
+      i18n: state.i18n,
+      groupColor: Color(state.groupColorValue(groupId)),
+      groupName: state.groupName(groupId),
+      groupChoices: [
+        for (final id in state.topicGroups.ids)
+          (id, GroupLabel(state: state, id: id)),
+      ],
+      onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
+    );
+  }
+}
+
+class _UncategorisedBanner extends StatelessWidget {
+  const _UncategorisedBanner({required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final n = state.uncategorisedTopics.length;
+    return Card(
+      key: const ValueKey('history-uncat-banner'),
+      color: scheme.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          children: [
+            Icon(
+              groupIconData(state.groupIconName(uncategorisedGroupId)),
+              size: 16,
+              color: Color(state.groupColorValue(uncategorisedGroupId)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                i18n.trn('uncatTopicsN', n),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            TextButton(
+              key: const ValueKey('history-sort-now'),
+              onPressed: state.openSort,
+              child: Text(i18n.tr('sortNow')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Sort now": the uncategorised topics of the span with a group picker each.
+// TODO(task 07 step 6): "Suggest with AI" button here — send only topic strings
+// and group names to the shared AI helper (~/.config/maprisma-ai/settings.json),
+// then let the user accept or reject each suggestion (accepted = pinned topic).
+class _SortList extends StatelessWidget {
+  const _SortList({required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final rows = state.uncategorisedTopics;
+    return Card(
+      key: const ValueKey('history-sort-list'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    i18n.tr('sortTitle'),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('history-sort-close'),
+                  onPressed: state.closeSort,
+                  child: Text(i18n.tr('sortClose')),
+                ),
+              ],
+            ),
+            Text(
+              i18n.tr('sortHint'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (rows.isEmpty)
+              Text(i18n.tr('sortEmpty'), style: Theme.of(context).textTheme.bodySmall)
+            else
+              for (final row in rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (row['key'] ?? defaultTopic).toString(),
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            Text(
+                              '${i18n.trn('worksN', (row['works'] as num?)?.toInt() ?? 0)} · '
+                              '${i18n.formatDuration((row['active_seconds'] as num?)?.toInt() ?? 0)}',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      DropdownButtonHideUnderline(
+                        child: DropdownButton<String?>(
+                          key: ValueKey('sort-pick-${row['topic_key']}'),
+                          hint: Text(i18n.tr('groupPicker')),
+                          value: null,
+                          isDense: true,
+                          items: groupMenuItems(state, withUncategorised: false),
+                          onChanged: (id) {
+                            if (id != null) {
+                              state.pinTopicToGroup((row['key'] ?? '').toString(), id);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+      ),
     );
   }
 }

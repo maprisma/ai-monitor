@@ -64,6 +64,7 @@ class MonitorHelpPage extends StatelessWidget {
             i18n.tr('helpReadToday'),
             i18n.tr('helpReadHistory'),
             i18n.tr('helpReadStats'),
+            i18n.tr('helpGroups'),
             i18n.tr('helpKeys'),
           ],
         ),

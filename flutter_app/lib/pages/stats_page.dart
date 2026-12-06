@@ -3,6 +3,7 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
 import '../i18n.dart';
+import '../widgets/group_visuals.dart';
 
 /// Stats page: 7d / 30d / all selector, KPI cards, stacked daily bar chart,
 /// and breakdowns by agent, topic, and payment type.
@@ -30,7 +31,14 @@ class StatsPage extends StatelessWidget {
     final byBilling = (stats['by_billing'] as List? ?? const []).cast<Map<String, Object?>>();
     final dailyRaw = (stats['daily'] as List? ?? const []).cast<Map<String, Object?>>();
     final barCount = state.statsPeriod == '7d' ? 7 : 30;
-    final chart = computeDailyBars(dailyRaw, barCount);
+    final byGroup = (stats['by_group'] as List? ?? const []).cast<Map<String, Object?>>();
+    final weekly = (stats['group_weekly'] as List? ?? const []).cast<Map<String, Object?>>();
+    final trend = (stats['group_trend'] as List? ?? const []).cast<Map<String, Object?>>();
+    final groupAgent = (stats['group_agent'] as List? ?? const []).cast<Map<String, Object?>>();
+    final colorByGroup = state.statsColorBy == 'group';
+    final chart = colorByGroup
+        ? _groupDailyBars(dailyRaw, barCount, state)
+        : computeDailyBars(dailyRaw, barCount);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -58,14 +66,22 @@ class StatsPage extends StatelessWidget {
           title: i18n.tr('byAgent'),
           rows: byAgent,
           i18n: i18n,
-          colorForKey: (k) => Color(agentColorValue(k)),
+          colorForRow: (r) => Color(agentColorValue(r['key'])),
         );
         final topicCard = _BreakdownCard(
           title: i18n.tr('byTopic'),
           rows: byTopic,
           i18n: i18n,
-          colorForKey: (_) => scheme.primary,
+          colorForRow: (r) => Color(state.groupColorValue(groupIdOf(r))),
         );
+        final groupCard = _GroupBreakdownCard(rows: byGroup, state: state);
+        final weeklyCard = _WeeklyGroupsCard(weeks: weekly, state: state);
+        final trendCard = _TrendCard(
+          rows: trend,
+          state: state,
+          available: state.statsPeriod != 'all',
+        );
+        final groupAgentCard = _GroupAgentCard(rows: groupAgent, state: state);
         final billingCard = _BillingBreakdownCard(
           title: i18n.tr('byBilling'),
           rows: byBilling,
@@ -77,7 +93,10 @@ class StatsPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SegmentedButton<String>(
                     segments: [
@@ -87,6 +106,29 @@ class StatsPage extends StatelessWidget {
                     ],
                     selected: {state.statsPeriod},
                     onSelectionChanged: (sel) => state.setStatsPeriod(sel.first),
+                  ),
+                  SizedBox(
+                    key: const ValueKey('stats-group-filter'),
+                    width: 190,
+                    child: DropdownButtonFormField<String?>(
+                      key: ValueKey(
+                        'sgf-${state.statsGroup}-${state.topicGroups.ids.join(',')}',
+                      ),
+                      isExpanded: true,
+                      initialValue: state.statsGroup,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(i18n.tr('allGroups'), overflow: TextOverflow.ellipsis),
+                        ),
+                        ...groupMenuItems(state),
+                      ],
+                      onChanged: state.setStatsGroup,
+                    ),
                   ),
                 ],
               ),
@@ -122,11 +164,42 @@ class StatsPage extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          i18n.tr('dailyActivity'),
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Text(
+                                i18n.tr('dailyActivity'),
+                                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            SegmentedButton<String>(
+                              key: const ValueKey('stats-colour-toggle'),
+                              showSelectedIcon: false,
+                              style: const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              segments: [
+                                ButtonSegment(
+                                  value: 'agent',
+                                  label: Text(i18n.tr('colourByAgent')),
+                                ),
+                                ButtonSegment(
+                                  value: 'group',
+                                  label: Text(i18n.tr('colourByGroup')),
+                                ),
+                              ],
+                              selected: {state.statsColorBy},
+                              onSelectionChanged: (sel) =>
+                                  state.setStatsColorBy(sel.first),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 12),
                         SizedBox(
@@ -156,6 +229,25 @@ class StatsPage extends StatelessWidget {
                   const SizedBox(height: 12),
                   topicCard,
                 ],
+                const SizedBox(height: 12),
+                groupCard,
+                const SizedBox(height: 12),
+                if (wide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: weeklyCard),
+                      const SizedBox(width: 12),
+                      Expanded(child: trendCard),
+                    ],
+                  )
+                else ...[
+                  weeklyCard,
+                  const SizedBox(height: 12),
+                  trendCard,
+                ],
+                const SizedBox(height: 12),
+                groupAgentCard,
                 const SizedBox(height: 12),
                 billingCard,
               ],
@@ -286,13 +378,13 @@ class _BreakdownCard extends StatelessWidget {
     required this.title,
     required this.rows,
     required this.i18n,
-    required this.colorForKey,
+    required this.colorForRow,
   });
 
   final String title;
   final List<Map<String, Object?>> rows;
   final AiMonitorI18n i18n;
-  final Color Function(String key) colorForKey;
+  final Color Function(Map<String, Object?> row) colorForRow;
 
   @override
   Widget build(BuildContext context) {
@@ -316,7 +408,7 @@ class _BreakdownCard extends StatelessWidget {
                 works: (row['works'] as num?)?.toInt() ?? 0,
                 seconds: (row['active_seconds'] as num?)?.toInt() ?? 0,
                 share: (row['share'] as num?)?.toDouble() ?? 0.0,
-                barColor: colorForKey((row['key'] ?? '').toString()),
+                barColor: colorForRow(row),
                 trackColor: scheme.surfaceContainerHighest,
                 i18n: i18n,
               ),
@@ -462,6 +554,429 @@ class _BillingBreakdownCard extends StatelessWidget {
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Daily bars coloured by topic group (from `daily[].by_group`).
+({List<DailyBarEntry> bars, int maxSeconds}) _groupDailyBars(
+  List<Map<String, Object?>> daily,
+  int count,
+  AppState state,
+) {
+  final slice = daily.length > count ? daily.sublist(daily.length - count) : daily;
+  final order = state.groupIdsWithUncategorised;
+  var maxSeconds = 0;
+  final bars = <DailyBarEntry>[];
+  for (final d in slice) {
+    final raw = d['by_group'];
+    final parts = <DailyBarPart>[];
+    if (raw is Map) {
+      final ids = raw.keys.map((k) => k.toString()).toList()
+        ..sort((a, b) => order.indexOf(a).compareTo(order.indexOf(b)));
+      for (final id in ids.reversed) {
+        final v = raw[id];
+        final secs = v is num && v > 0 ? v.toInt() : 0;
+        if (secs > 0) {
+          parts.add((agent: id, seconds: secs, colorValue: state.groupColorValue(id)));
+        }
+      }
+    }
+    final rawTotal = d['active_seconds'];
+    final total = rawTotal is num && rawTotal > 0 ? rawTotal.toInt() : 0;
+    if (total > maxSeconds) maxSeconds = total;
+    bars.add((day: (d['day'] ?? '').toString(), total: total, parts: parts));
+  }
+  return (bars: bars, maxSeconds: maxSeconds);
+}
+
+class _CardTitle extends StatelessWidget {
+  const _CardTitle(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    text,
+    style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+  );
+}
+
+/// "By group": bar + share per group, expandable to its top topics.
+class _GroupBreakdownCard extends StatefulWidget {
+  const _GroupBreakdownCard({required this.rows, required this.state});
+
+  final List<Map<String, Object?>> rows;
+  final AppState state;
+
+  @override
+  State<_GroupBreakdownCard> createState() => _GroupBreakdownCardState();
+}
+
+class _GroupBreakdownCardState extends State<_GroupBreakdownCard> {
+  final Set<String> _open = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      key: const ValueKey('stats-by-group'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardTitle(i18n.tr('byGroup')),
+            const SizedBox(height: 10),
+            for (final row in widget.rows) ...[
+              () {
+                final id = (row['id'] ?? uncategorisedGroupId).toString();
+                final color = Color(state.groupColorValue(id));
+                final topics = (row['topics'] as List? ?? const [])
+                    .cast<Map<String, Object?>>();
+                final open = _open.contains(id);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InkWell(
+                      key: ValueKey('stats-group-row-$id'),
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: topics.isEmpty
+                          ? null
+                          : () => setState(() => open ? _open.remove(id) : _open.add(id)),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: GroupLabel(
+                                    state: state,
+                                    id: id,
+                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '${(((row['share'] as num?)?.toDouble() ?? 0) * 100).round()}% · '
+                                  '${i18n.formatDuration((row['active_seconds'] as num?)?.toInt() ?? 0)}',
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                if (topics.isNotEmpty)
+                                  Tooltip(
+                                    message: i18n.tr(open ? 'hideTopics' : 'showTopics'),
+                                    child: Icon(
+                                      open ? Icons.expand_less : Icons.expand_more,
+                                      size: 16,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: ((row['share'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0),
+                                minHeight: 6,
+                                backgroundColor: scheme.surfaceContainerHighest,
+                                valueColor: AlwaysStoppedAnimation<Color>(color),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (open)
+                      for (final t in topics)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(22, 4, 0, 0),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  (t['topic'] ?? '').toString(),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
+                              Text(
+                                '${(t['works'] as num?)?.toInt() ?? 0} · '
+                                '${i18n.formatDuration((t['seconds'] as num?)?.toInt() ?? 0)}',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    const SizedBox(height: 8),
+                  ],
+                );
+              }(),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Groups by week": one stacked bar per ISO week.
+class _WeeklyGroupsCard extends StatelessWidget {
+  const _WeeklyGroupsCard({required this.weeks, required this.state});
+
+  final List<Map<String, Object?>> weeks;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final shown = weeks.length > 12 ? weeks.sublist(weeks.length - 12) : weeks;
+    var maxSecs = 1;
+    for (final w in shown) {
+      final v = (w['active_seconds'] as num?)?.toInt() ?? 0;
+      if (v > maxSecs) maxSecs = v;
+    }
+    final order = state.groupIdsWithUncategorised;
+    return Card(
+      key: const ValueKey('stats-groups-by-week'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardTitle(i18n.tr('groupsByWeek')),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 120,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final w in shown)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Tooltip(
+                          message:
+                              '${i18n.tr('weekN', [(w['week'] ?? '').toString()])}: '
+                              '${i18n.formatDuration((w['active_seconds'] as num?)?.toInt() ?? 0)}',
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: FractionallySizedBox(
+                                    heightFactor:
+                                        (((w['active_seconds'] as num?)?.toInt() ?? 0) / maxSecs)
+                                            .clamp(0.04, 1.0),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: Column(
+                                        children: [
+                                          for (final id in (((w['by_group'] as Map?) ?? const {})
+                                                  .keys
+                                                  .map((k) => k.toString())
+                                                  .toList()
+                                                ..sort((a, b) => order
+                                                    .indexOf(b)
+                                                    .compareTo(order.indexOf(a)))))
+                                            Expanded(
+                                              flex: (((w['by_group'] as Map)[id] as num?)?.toInt() ?? 1)
+                                                  .clamp(1, 1 << 30),
+                                              child: Container(
+                                                color: Color(state.groupColorValue(id)),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                (w['week'] ?? '').toString().split('-').last,
+                                maxLines: 1,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontSize: 10,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "This period vs last": time per group now and in the period before.
+class _TrendCard extends StatelessWidget {
+  const _TrendCard({required this.rows, required this.state, required this.available});
+
+  final List<Map<String, Object?>> rows;
+  final AppState state;
+  final bool available;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      key: const ValueKey('stats-period-vs-last'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardTitle(i18n.tr('periodVsLast')),
+            const SizedBox(height: 10),
+            if (!available)
+              Text(
+                i18n.tr('periodVsLastNone'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else
+              for (final row in rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: GroupLabel(
+                          state: state,
+                          id: (row['group'] ?? uncategorisedGroupId).toString(),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      Text(
+                        i18n.formatDuration((row['seconds'] as num?)?.toInt() ?? 0),
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 110,
+                        child: Text(
+                          () {
+                            final delta = (row['delta_seconds'] as num?)?.toInt() ?? 0;
+                            if (delta.abs() < 60) return i18n.tr('trendSame');
+                            return i18n.tr(delta > 0 ? 'trendMore' : 'trendLess', [
+                              i18n.formatDuration(delta.abs()),
+                            ]);
+                          }(),
+                          textAlign: TextAlign.end,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: ((row['delta_seconds'] as num?)?.toInt() ?? 0) >= 60
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Group × agent": time and reported cost per group and agent.
+class _GroupAgentCard extends StatelessWidget {
+  const _GroupAgentCard({required this.rows, required this.state});
+
+  final List<Map<String, Object?>> rows;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final head = Theme.of(context).textTheme.labelSmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+      fontWeight: FontWeight.w600,
+    );
+    final cell = Theme.of(context).textTheme.bodySmall;
+    return Card(
+      key: const ValueKey('stats-group-agent'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardTitle(i18n.tr('groupAgentTable')),
+            const SizedBox(height: 10),
+            Table(
+              columnWidths: const {
+                0: FlexColumnWidth(3),
+                1: FlexColumnWidth(3),
+                2: FlexColumnWidth(2),
+                3: FlexColumnWidth(2),
+              },
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+              children: [
+                TableRow(
+                  children: [
+                    Text(i18n.tr('colGroup'), style: head),
+                    Text(i18n.tr('colAgent'), style: head),
+                    Text(i18n.tr('colTime'), style: head, textAlign: TextAlign.end),
+                    Text(i18n.tr('colCost'), style: head, textAlign: TextAlign.end),
+                  ],
+                ),
+                for (final row in rows)
+                  TableRow(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: GroupLabel(
+                          state: state,
+                          id: (row['group'] ?? uncategorisedGroupId).toString(),
+                          style: cell,
+                        ),
+                      ),
+                      Text(
+                        (row['agent'] ?? '').toString(),
+                        overflow: TextOverflow.ellipsis,
+                        style: cell,
+                      ),
+                      Text(
+                        i18n.formatDuration((row['active_seconds'] as num?)?.toInt() ?? 0),
+                        textAlign: TextAlign.end,
+                        style: cell,
+                      ),
+                      Text(
+                        row['cost_usd'] is num
+                            ? '\$${(row['cost_usd'] as num).toStringAsFixed(2)}'
+                            : '–',
+                        textAlign: TextAlign.end,
+                        style: cell,
+                      ),
+                    ],
+                  ),
+              ],
             ),
           ],
         ),
