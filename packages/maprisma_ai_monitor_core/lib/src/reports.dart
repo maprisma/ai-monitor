@@ -807,10 +807,6 @@ String renderCsv(
       for (final col in csvColumns)
         switch (col) {
           'group' => groupLabel((w['group'] ?? uncategorisedGroupId).toString()),
-          'topic' => () {
-            final t = (w['topic'] ?? '').toString();
-            return t.isEmpty ? defaultTopic : t;
-          }(),
           _ => w[col],
         },
     ];

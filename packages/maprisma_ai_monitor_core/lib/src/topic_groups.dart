@@ -52,7 +52,14 @@ const List<String> topicGroupIcons = <String>[
 
 final RegExp groupIdRe = RegExp(r'^[a-z0-9][a-z0-9-]{0,31}$');
 final RegExp _colorRe = RegExp(r'^#[0-9a-fA-F]{6}$');
-final RegExp _ruleControlRe = RegExp('[\x00-\x1f\x7f-\x9f]');
+/// The shared control/format character set (§9.2): C0, DEL + C1, zero-width
+/// space, LRM/RLM, line/paragraph separators, bidi embeddings/overrides/isolates,
+/// word joiner, BOM, interlinear annotation marks and lone surrogates.
+final RegExp _ruleControlRe = RegExp(
+  r'[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
+  r'\u2060\u2066-\u2069\ufeff\ufff9-\ufffb\ud800-\udfff]',
+  unicode: true,
+);
 
 /// One default group from the contract's §5 table.
 typedef DefaultGroup = ({
@@ -196,9 +203,11 @@ String _cutRunes(String text, int max) {
 /// literals, `.` `^` `$` `|`, `( … )`, `(?: … )`, classes with ranges,
 /// quantifiers `* + ? {n} {n,} {n,m}` (n, m ≤ 100, optionally lazy), escapes
 /// `\d \s \D \S` and `\` before ``. \ ( ) [ ] { } * + ? | ^ $ /``. A quantified
-/// group may not contain a quantifier.
+/// group may not contain a quantifier or a `|`, and the whole pattern has at
+/// most one unbounded quantifier (`*`, `+`, `{n,}`) (§9.1).
 bool isSharedRegexSubset(String pattern) {
   if (pattern.isEmpty || _ruleControlRe.hasMatch(pattern)) return false;
+  if (pattern.runes.length > ruleTextMax) return false; // code points (§9.2)
   return _RegexSubsetParser(pattern.runes.toList()).parse();
 }
 
@@ -210,26 +219,35 @@ final class _RegexSubsetParser {
   final List<int> r;
   int i = 0;
 
+  /// Unbounded quantifiers (`*`, `+`, `{n,}`) seen in the whole pattern (§9.1).
+  int unbounded = 0;
+
+  /// Whether the last parsed [_alt] contained a `|`.
+  bool lastAltHadBar = false;
+
   bool get _end => i >= r.length;
   String get _c => String.fromCharCode(r[i]);
   String _at(int k) => String.fromCharCode(r[k]);
 
   bool parse() {
     final res = _alt();
-    return res != null && _end;
+    return res != null && _end && unbounded <= 1;
   }
 
   /// Whether the alternation contains a quantifier, or `null` on error.
   bool? _alt() {
     var hasQuant = false;
+    var bar = false;
     while (true) {
       final seq = _seq();
       if (seq == null) return null;
       hasQuant = hasQuant || seq;
       if (!_end && _c == '|') {
+        bar = true;
         i++;
         continue;
       }
+      lastAltHadBar = bar;
       return hasQuant;
     }
   }
@@ -240,6 +258,7 @@ final class _RegexSubsetParser {
       final c = _c;
       var quantifiable = true;
       var innerQuant = false;
+      var innerBar = false;
       if (c == '(') {
         i++;
         if (!_end && _c == '?') {
@@ -253,6 +272,7 @@ final class _RegexSubsetParser {
         if (inner == null || _end || _c != ')') return null;
         i++;
         innerQuant = inner;
+        innerBar = lastAltHadBar;
       } else if (c == '[') {
         if (!_class()) return null;
       } else if (c == '\\') {
@@ -274,6 +294,7 @@ final class _RegexSubsetParser {
       if (q) {
         if (!quantifiable) return null;
         if (innerQuant) return null; // (a+)+ — runaway matching
+        if (innerBar) return null; // (a|aa)* — runaway matching (§9.1)
         hasQuant = true;
       }
       if (innerQuant) hasQuant = true;
@@ -286,6 +307,7 @@ final class _RegexSubsetParser {
     if (_end) return false;
     final c = _c;
     if (c == '*' || c == '+' || c == '?') {
+      if (c != '?') unbounded++;
       i++;
     } else if (c == '{') {
       i++;
@@ -293,6 +315,7 @@ final class _RegexSubsetParser {
       if (n == null || n > regexRepeatMax) return null;
       if (!_end && _c == ',') {
         i++;
+        if (!_end && _c == '}') unbounded++; // {n,}
         if (!_end && _c != '}') {
           final m = _number();
           if (m == null || m > regexRepeatMax || m < n) return null;
@@ -738,10 +761,28 @@ final class TopicGroups {
     g.rules.add(GroupRule.tryCreate(field, match, text)!);
   }
 
-  void editRule(String id, int index, String field, String match, String text) {
+  /// Replace rule [index]. [old] is the rule as the editor showed it (§9.4):
+  /// when given and the rule at [index] differs (changed by the other app), the
+  /// edit is refused.
+  void editRule(
+    String id,
+    int index,
+    String field,
+    String match,
+    String text, {
+    ({String field, String match, String text})? old,
+  }) {
     final g = _require(id);
     if (index < 0 || index >= g.rules.length) {
       throw TopicGroupsError('Unknown rule.');
+    }
+    if (old != null) {
+      final cur = g.rules[index];
+      if (cur.field != old.field || cur.match != old.match || cur.text != old.text) {
+        throw TopicGroupsError(
+          'This rule was changed in the meantime. Open it again to edit it.',
+        );
+      }
     }
     final problem = validateRule(field, match, text);
     if (problem != null) throw TopicGroupsError(problem);

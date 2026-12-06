@@ -193,6 +193,42 @@ void main() {
     });
   });
 
+  group('round 4 (§9)', () {
+    test('§9.2 one control set: format characters fold to spaces or refuse a regex', () {
+      for (final ch in ['\u200b', '\u200e', '\u2028', '\u202a', '\u2060', '\u2066', '\ufeff', '\ufffa', '\ud800']) {
+        expect(cleanRuleText('smart${ch}home'), 'smart home', reason: ch.runes.first.toRadixString(16));
+        expect(cleanRuleText('a${ch}b', match: 'regex'), isNull);
+        expect(isSharedRegexSubset('a${ch}b'), isFalse);
+        expect(ruleFold('Smart${ch}Home'), 'smart home');
+      }
+      // A surrogate pair (emoji) is one code point, not a lone surrogate.
+      expect(cleanRuleText('🚀' * 80, match: 'regex'), '🚀' * 80);
+      expect(cleanRuleText('🚀' * 81, match: 'regex'), isNull);
+    });
+
+    test('§9.1 runaway patterns are refused', () {
+      for (final bad in [r'(a|a)*b', r'(?:x|y)+', r'.*.*x', r'a+b+', r'a{1,}b*', 'a{0001}']) {
+        expect(isSharedRegexSubset(bad), isFalse, reason: bad);
+      }
+      for (final good in [r'(x|y)z+', r'(?:ab)+c', r'a{1,3}b*', r'^(gimp|krita)']) {
+        expect(isSharedRegexSubset(good), isTrue, reason: good);
+      }
+    });
+
+    test('§9.4 a rule edit is refused when the rule changed in the meantime', () {
+      final g = TopicGroups.defaults().copy();
+      final r = g.byId('mail')!.rules.first;
+      final old = (field: r.field, match: r.match, text: r.text);
+      g.editRule('mail', 0, 'title', 'is', 'x', old: old);
+      expect(g.byId('mail')!.rules.first.text, 'x');
+      expect(
+        () => g.editRule('mail', 0, 'title', 'is', 'y', old: old),
+        throwsA(isA<TopicGroupsError>()),
+      );
+      expect(g.byId('mail')!.rules.first.text, 'x');
+    });
+  });
+
   group('config writes', () {
     late Directory home;
     late Map<String, String> env;
