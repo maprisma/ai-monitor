@@ -19,6 +19,9 @@ server is or edit any settings files by hand:
   done, a summary, highlights, and how long it took. No code, no diffs.
 - **Choose what is recorded.** In **Settings → Topics**, switch any topic off
   and AI Monitor stores nothing about it from then on.
+- **Topic groups.** Topics are gathered into groups such as *Vibe coding*,
+  *Mail & Office* or *Smart home* for History, Stats and exports (see
+  [Topic groups](#topic-groups)).
 - **Works alongside the Omarchy bar widget.** Maprisma AI Monitor shares the
   same SQLite work log (`~/.local/share/ai-monitor/ai-monitor.sqlite3`) and
   settings (`~/.config/ai-monitor/config.json`) with
@@ -61,14 +64,41 @@ Supported agents:
 - **Settings:**
   - Work-log settings shared with the Omarchy plugin:
     `~/.config/ai-monitor/config.json` (`retention_days`, `billing`,
-    `muted_topics`, `agents_read_history`; `0600`, atomic writes; a damaged or
-    unsafe file is never overwritten).
+    `muted_topics`, `agents_read_history`, `topic_groups`; `0600`, atomic
+    writes; a damaged or unsafe file is never overwritten).
   - App window preferences (language, saved window size):
     `~/.config/maprisma/ai-monitor.json` (`0600`).
   - Shared Maprisma window transparency/blur style:
     `~/.config/maprisma/windows.json` (read-only).
-- **Markdown exports:** Saved only when you click **Save** on History, to
-  `~/Documents/AI Monitor/ai-monitor-<date>.md` (folder `0700`, file `0600`).
+- **Markdown and CSV exports:** Saved only when you click **Save** or **Save
+  as CSV** on History, to `~/Documents/AI Monitor/ai-monitor-<date>.md` or
+  `.csv` (folder `0700`, file `0600`).
+
+### Topic groups
+
+Every task belongs to a **topic group**, worked out from its topic each time
+the history is shown (nothing extra is stored in the work log, so changes apply
+to past tasks at once):
+
+1. a topic **pinned** to a group goes there (*Put into group…* on a History
+   card, **Sort now**, or the group picker in Settings → Topics);
+2. otherwise the first group whose **rule** matches (topic, title or agent
+   *contains* / *is* / *matches pattern*);
+3. otherwise **Uncategorised**.
+
+Eight default groups with simple rules are built in (Vibe coding, Mail &
+Office, Images & Media, PC setup & System, Writing, Research & Learning, Smart
+home, Planning & Personal). **Settings → Topic groups** adds, renames, colours,
+orders and deletes groups and edits pinned topics and rules; **Reset to default
+grouping** removes your changes (the `topic_groups` key in `config.json`; other
+settings stay). History and Stats can be filtered to one group; Stats adds *By
+group*, *Groups by week*, *This period vs last* and *Group × agent*, and the
+daily chart can be coloured by agent or by group. **Save as CSV** writes one
+row per task (with its group) for spreadsheets; text that starts with `=`, `+`,
+`-` or `@` is prefixed with `'` so spreadsheets never run it as a formula. The
+Omarchy plugin reads and writes the same groups. Connected assistants with read
+access can filter `work_list` / `work_report` by `group` and use
+`group_by: "group"`.
 
 ### What a connected assistant can do (MCP server)
 

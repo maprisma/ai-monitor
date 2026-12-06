@@ -1,6 +1,7 @@
 # Task 07 — Topic groups and group reports (shared contract)
 
-Status: **Spec** (2026-12-06, Claude). Built in both apps that share the history:
+Status: **Implemented in Maprisma AI Monitor, steps 1–5** (2026-12-06, Claude;
+spec 2026-12-06, Claude; step 6 AI suggestions open). Built in both apps that share the history:
 Maprisma AI Monitor (Dart/Flutter, this repo) and the Omarchy AI Monitor plugin
 (Python/QML, `omarchy-ai-monitor`). This file is copied there as
 `docs/TOPIC-GROUPS.md`; both copies must stay identical.
@@ -124,7 +125,12 @@ build`.
 1. **Settings › Topic groups** (next to Topics): list of groups (colour dot,
    symbol, name, count of topics), add / rename / colour / symbol / move up-down /
    delete (its topics become Uncategorised; confirm), per group its pinned topics
-   (remove) and rules (add/edit/remove, regex validated), "Reset to default".
+   (remove) and rules (add/edit/remove, regex validated), and a **"Reset to
+   default grouping"** button (Uwe asked for it explicitly): a confirmation that
+   says what happens (own groups, colours, pinned topics and rules removed; the
+   default groups and rules come back), then `topic_groups` is removed from
+   config.json (other keys kept), a confirmation toast, History/Stats regroup at
+   once.
    The Topics rows get a group picker.
 2. **History:** a group filter beside topic/agent; each card's topic chip shows the
    group colour; clicking it offers "Put into group…" with an "always (pin the
@@ -150,3 +156,39 @@ All new strings in en, de, fr, es, it, pt, nl, pl.
 Shared fixture `topic_groups_cases.json` (in both repos, identical): config
 values → expected cleaned config, and items `{topic, title, agent}` → expected
 group id. Both test suites run it, so Dart and Python assign identically.
+
+## Deliverables (Maprisma AI Monitor 0.2.0)
+
+- Core `lib/src/topic_groups.dart`: cleaning of `topic_groups` (§2), defaults
+  (§5), assignment pinned > rules > uncategorised (§3), mutations; palette for
+  user groups without a colour = the §5 default colours by position (cycling).
+- Core `config.dart`: `readTopicGroups`, `updateTopicGroups` (same locked
+  atomic `writeConfig`, other keys kept), `resetTopicGroups` (removes the key).
+- Core `store.dart`: SQL function `aim_group(topic, title, agent)`; `group`
+  filter on `list` / `report` / `rollup` / `exportWorks`; `group_by: "group"`
+  rows (`id`, `name`, `color`, `icon`, `works`, `seconds`, `tokens`, `cost_usd`,
+  `share`, top 10 `topics`); topic rows grouped by topic key (`key` = latest
+  spelling, plus `topic_key` and `group`); every listed work carries `group`.
+- Core `reports.dart`: `statsReport(group:)` with `by_group`,
+  `daily[].by_group`, `group_weekly` `[{week, active_seconds, by_group}]`,
+  `group_agent` `[{group, agent, works, active_seconds, cost_usd}]`,
+  `group_trend` `[{group, seconds, previous_seconds, delta_seconds}]` (empty
+  for "all"), `groups` (display info); Markdown "By group"; CSV export
+  (`csvColumns`, RFC 4180, CRLF, `'` formula guard, group column = shown name).
+- MCP 0.2.0: `group` on `work_list` / `work_report`, `group_by: "group"`.
+- App: Settings › Topic groups (incl. "Reset to default grouping" with a
+  dialog and toast), Topics group picker, History group filter / Put into
+  group… / Sort now / Save as CSV, Stats group filter / colour by agent or group
+  / By group / Groups by week / This period vs last / Group × agent; Help line.
+- Strings: 89 new keys in the shared catalog, listed in `07-strings.txt`.
+
+## Verification (Maprisma AI Monitor)
+
+- `dart analyze` + `dart test` (core): no issues, 86 tests passed, including
+  the shared fixture `topic_groups_cases.json`, store/report/stats/CSV and MCP
+  tests for the new parameters.
+- `flutter analyze` + `flutter test`: no issues, 16 tests passed, including
+  widget tests for the Settings section (add/rename/move/rule validation/
+  delete, reset dialog with cancel, Esc and confirm), History (group filter,
+  Put into group…, Sort now, CSV) and Stats (group filter, By group, colour
+  toggle, narrow layout).

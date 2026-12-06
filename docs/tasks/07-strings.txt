@@ -1,0 +1,101 @@
+Task 07 (topic groups) — new keys in ~/Projects/omarchy-plugin-i18n/strings/aim/*.py
+All 8 languages (en de fr es it pt nl pl) are filled in; Polish plurals have 3 forms.
+Plural keys are lists ([one, other]); {0}/{1}/{2} are placeholders.
+Default group names: key 'group' + Id with first letter upper (coding -> groupCoding, uncategorised -> groupUncategorised).
+The QML plugin should use the same keys (agy: please do not edit the catalog; ask Claude/Uwe for changes).
+
+key	English
+groupCoding	Vibe coding
+groupMail	Mail & Office
+groupMedia	Images & Media
+groupSystem	PC setup & System
+groupWriting	Writing
+groupResearch	Research & Learning
+groupHome	Smart home
+groupPersonal	Planning & Personal
+groupUncategorised	Uncategorised
+topicGroupsTitle	Topic groups
+topicGroupsHint	Groups gather topics for History and Stats. A task goes into the group its topic is pinned to, else into the first group with a matching rule, else into Uncategorised. Changes apply to past tasks too.
+groupAdd	Add group
+groupNewName	Name of the new group
+groupName	Name
+groupRename	Rename
+groupColour	Colour
+groupColourDefault	Default colour
+groupSymbol	Symbol
+groupMoveUp	Move up
+groupMoveDown	Move down
+groupDelete	Delete group…
+groupDeleteReally	Really delete this group?
+groupDeleteHint	Its topics become Uncategorised. Your tasks are not deleted.
+groupDeletedMsg	Group “{0}” deleted.
+groupTopicsN	1 topic | {0} topics   (plural)
+groupRulesN	1 rule | {0} rules   (plural)
+groupPinned	Pinned topics
+groupNoPinned	No pinned topics yet.
+groupUnpin	Remove from this group
+groupRules	Rules
+groupNoRules	No rules.
+ruleAdd	Add rule
+ruleSave	Save rule
+ruleEdit	Edit rule
+ruleRemove	Remove rule
+ruleField	Field
+ruleFieldTopic	Topic
+ruleFieldTitle	Title
+ruleFieldAgent	Agent
+ruleMatch	Match
+ruleMatchContains	contains
+ruleMatchIs	is
+ruleMatchRegex	matches pattern
+ruleText	Text
+ruleInvalidRegex	This pattern is not valid.
+ruleTextLength	Use 1 to 80 characters.
+ruleLine	{0} {1} “{2}”
+groupNameMissing	The group needs a name.
+groupsResetDefault	Reset to default grouping
+groupsResetTitle	Reset to default grouping?
+groupsResetText	Your own groups, names, colours, symbols, pinned topics and rules are removed. The 8 default groups and their default rules come back. Your tasks are not changed.
+groupsResetConfirm	Reset
+groupsResetDone	Default grouping restored.
+cancel	Cancel
+groupAuto	Automatic ({0})
+groupPicker	Group
+groupPickerTip	Pin this topic to a group
+allGroups	All groups
+putIntoGroup	Put into group…
+putIntoGroupHint	Always: every task with this topic goes into the chosen group, also past ones.
+uncatTopicsN	1 topic uncategorised | {0} topics uncategorised   (plural)
+sortNow	Sort now
+sortTitle	Sort uncategorised topics
+sortHint	Pick a group for each topic. The topic is pinned there, also for past tasks.
+sortEmpty	Every topic is in a group.
+sortClose	Done
+pinnedMsg	“{0}” is now in {1}.
+saveCsv	Save as CSV
+saveCsvTip	Save the tasks shown here as a CSV file for spreadsheets (Documents/AI Monitor)
+saveMarkdownTip	Save every task of the chosen time span as a Markdown file (Documents/AI Monitor)
+colourBy	Colour
+colourByAgent	Colour by agent
+colourByGroup	Colour by group
+byGroup	By group
+groupsByWeek	Groups by week
+periodVsLast	This period vs last
+periodVsLastNone	There is no earlier period to compare with for “All”.
+groupAgentTable	Group × agent
+trendMore	{0} more
+trendLess	{0} less
+trendSame	no change
+weekN	Week {0}
+showTopics	Show topics
+hideTopics	Hide topics
+colGroup	Group
+colAgent	Agent
+colTime	Time
+colCost	Cost
+helpGroups	Topic groups: every task belongs to a group such as Vibe coding or Mail & Office, by its topic. In Settings → Topic groups you can add, rename, colour and reorder groups, pin topics and write rules; Reset to default grouping brings the 8 default groups back. History and Stats can show one group only; on History, click a topic to put it into a group, or use Sort now.
+
+Used by the Reset flow (Uwe's explicit request):
+  button: groupsResetDefault; dialog title: groupsResetTitle; dialog text: groupsResetText;
+  buttons: cancel / groupsResetConfirm; toast after reset: groupsResetDone
+Not added yet (step 6, AI suggestions): 'Suggest with AI' and its accept/reject strings.

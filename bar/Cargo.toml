@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-ai-monitor-bar"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Maprisma AI Monitor's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
