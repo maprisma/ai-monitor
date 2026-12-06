@@ -12,5 +12,6 @@ export 'src/proc.dart';
 export 'src/reports.dart';
 export 'src/sanitize.dart';
 export 'src/store.dart';
+export 'src/topic_groups.dart';
 export 'src/topics.dart';
 export 'src/unicode_casefold.dart';

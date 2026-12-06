@@ -22,6 +22,7 @@ import 'config.dart';
 import 'paths.dart';
 import 'proc.dart';
 import 'sanitize.dart';
+import 'topic_groups.dart';
 import 'topics.dart';
 
 const int schemaVersion = 3;
@@ -56,7 +57,10 @@ const List<String> noteKinds = <String>[
   'finish',
   'auto_closed',
 ];
-const List<String> groupByModes = <String>['day', 'topic', 'agent'];
+const List<String> groupByModes = <String>['day', 'topic', 'agent', 'group'];
+const int groupTopicsLimit = 10;
+const int rollupRowsLimit = 50000;
+const int exportRowsLimit = 50000;
 
 const List<String> _publicColumns = <String>[
   'id',
@@ -385,6 +389,7 @@ class Store {
     this.dataDir,
     this.dbPath, {
     required this.topicCache,
+    required this.groupResolver,
     String? configPath,
     Map<String, String>? environment,
     int Function()? clock,
@@ -401,6 +406,9 @@ class Store {
   final String dataDir;
   final String dbPath;
   final TopicKeyCache topicCache;
+
+  /// Active topic groups behind the `aim_group(topic, title, agent)` SQL function.
+  final TopicGroupResolver groupResolver;
   final String? _configPath;
   final Map<String, String>? _environment;
   final int Function() _clock;
@@ -654,6 +662,25 @@ class Store {
     if (row['status'] == 'done') {
       throw StoreError('Work ${row['id']} "${row['title']}" is already finished.');
     }
+  }
+
+  /// Re-read `config.json["topic_groups"]` into [groupResolver].
+  TopicGroups _refreshGroups() {
+    final groups = readTopicGroups(
+      configPath: _configPath,
+      environment: _environment,
+      expectedUid: _expectedUid,
+    );
+    groupResolver.update(groups);
+    return groups;
+  }
+
+  /// The topic groups in effect now (cleaned; defaults when the key is absent).
+  TopicGroups topicGroups() => _refreshGroups();
+
+  Map<String, Object?> _withGroup(Map<String, Object?> work, Row row) {
+    work['group'] = groupResolver.assign(row['topic'], row['title'], row['agent']);
+    return work;
   }
 
   List<String> _readMuted() => mutedTopicsFromConfig(
@@ -1085,10 +1112,12 @@ class Store {
     List<Object?> params,
     String? topicFilter,
     String? agentFilter,
+    String? groupFilter,
   }) _buildWindow({
     required Object? days,
     required Object? topic,
     required Object? agent,
+    Object? group,
     required int now,
     required bool allowAll,
   }) {
@@ -1120,6 +1149,19 @@ class Store {
       params.add(cleanAgent);
       agentFilter = cleanAgent;
     }
+    String? groupFilter;
+    if (group != null) {
+      if (group is! String || (group.isNotEmpty && !groupIdRe.hasMatch(group))) {
+        throw StoreError(
+          'group must be a group id such as "coding" or "uncategorised".',
+        );
+      }
+      if (group.isNotEmpty) {
+        where.add('aim_group(topic, title, agent) = ?');
+        params.add(group);
+        groupFilter = group;
+      }
+    }
     return (
       days: resolvedDays,
       cutoff: cutoff,
@@ -1127,14 +1169,17 @@ class Store {
       params: params,
       topicFilter: topicFilter,
       agentFilter: agentFilter,
+      groupFilter: groupFilter,
     );
   }
 
-  /// List works matching optional filters (`days`, `topic`, `agent`, `status`, `query`, `limit`).
+  /// List works matching optional filters (`days`, `topic`, `agent`, `group`,
+  /// `status`, `query`, `limit`). Each work carries its computed `group` id.
   List<Map<String, Object?>> list({
     Object? days = 7,
     Object? topic,
     Object? agent,
+    Object? group,
     Object? status = 'all',
     Object? query,
     Object? limit = 20,
@@ -1153,10 +1198,12 @@ class Store {
     }
     final effectiveLimit = _clampInt(limit, 1, maxLimit, 20);
     final now = _now();
+    _refreshGroups();
     final win = _buildWindow(
       days: days,
       topic: topic,
       agent: agent,
+      group: group,
       now: now,
       allowAll: false,
     );
@@ -1192,7 +1239,7 @@ class Store {
       'ORDER BY started_at DESC, id DESC LIMIT ?',
       params,
     );
-    return rows.map((r) => _workMap(r, now)).toList();
+    return rows.map((r) => _withGroup(_workMap(r, now), r)).toList();
   });
 
   /// Return currently open (active or paused) works with live `active_seconds`.
@@ -1203,35 +1250,39 @@ class Store {
       'ORDER BY started_at DESC LIMIT ?',
       [activeLimit],
     );
-    return rows.map((r) => _workMap(r, now)).toList();
+    _refreshGroups();
+    return rows.map((r) => _withGroup(_workMap(r, now), r)).toList();
   });
 
   /// Aggregate totals, grouped stats, billing breakdown, and latest items.
   ///
   /// Passing `days: null` means no cutoff (everything kept); otherwise clamped `1..365`.
+  /// `groupBy` is `day`, `topic` (grouped by topic key, display = latest
+  /// spelling), `agent` or `group` (topic groups, task 07). `group` filters to
+  /// one group id (`uncategorised` allowed).
   Map<String, Object?> report({
     Object? days = 7,
     Object? groupBy = 'day',
     Object? topic,
     Object? agent,
+    Object? group,
   }) => _guard((db) {
     final resolvedGroup = groupBy ?? 'day';
     if (resolvedGroup is! String || !groupByModes.contains(resolvedGroup)) {
-      throw StoreError('group_by must be "day", "topic" or "agent".');
+      throw StoreError('group_by must be "day", "topic", "agent" or "group".');
     }
     final now = _now();
+    final groups = _refreshGroups();
     final win = _buildWindow(
       days: days,
       topic: topic,
       agent: agent,
+      group: group,
       now: now,
       allowAll: true,
     );
     final cond = win.where.join(' AND ');
-    final liveExpr =
-        "(CASE WHEN status = 'active' THEN active_seconds + MAX(0, $now - "
-        "COALESCE(CAST(strftime('%s', updated_at) AS INTEGER), $now)) "
-        'ELSE active_seconds END)';
+    final liveExpr = _liveExpr(now);
     final aggregates =
         'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(input_tokens) AS itok, '
         'SUM(output_tokens) AS otok, SUM(cost_usd) AS cost';
@@ -1241,28 +1292,61 @@ class Store {
       win.params,
     ).first;
 
-    final String keyExpr;
-    final String orderBy;
-    final List<Object?> groupParams;
-    if (resolvedGroup == 'day') {
-      keyExpr = "COALESCE(date(started_at, 'localtime'), '?')";
-      orderBy = 'k DESC';
-      groupParams = win.params;
-    } else if (resolvedGroup == 'topic') {
-      keyExpr = "COALESCE(NULLIF(topic, ''), ?)";
-      orderBy = 'secs DESC, k';
-      groupParams = [defaultTopic, ...win.params];
-    } else {
-      keyExpr = "COALESCE(NULLIF(agent, ''), 'unknown')";
-      orderBy = 'secs DESC, k';
-      groupParams = win.params;
+    double? roundMoney(Object? value) {
+      if (value is! num || !value.isFinite) return null;
+      return double.parse(value.toDouble().toStringAsFixed(6));
     }
 
-    final groupRows = db.select(
-      'SELECT $keyExpr AS k, $aggregates FROM works WHERE $cond '
-      'GROUP BY k ORDER BY $orderBy LIMIT $reportGroupsLimit',
-      groupParams,
-    );
+    Map<String, Object?> numbers(Row r) => <String, Object?>{
+      'works': (r['n'] as int?) ?? 0,
+      'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
+      'input_tokens': r['itok'] is num ? (r['itok'] as num).toInt() : null,
+      'output_tokens': r['otok'] is num ? (r['otok'] as num).toInt() : null,
+      'cost_usd': roundMoney(r['cost']),
+    };
+
+    final totals = numbers(totalRow);
+    final List<Map<String, Object?>> groupOut;
+    if (resolvedGroup == 'group') {
+      groupOut = _groupRows(db, cond, win.params, liveExpr, groups, totals);
+    } else if (resolvedGroup == 'topic') {
+      // Group by topic key; bare columns come from the latest row (MAX).
+      final rows = db.select(
+        'SELECT aim_topic_key(topic) AS tk, COALESCE(NULLIF(topic, \'\'), ?) AS k, '
+        'aim_group(topic, title, agent) AS g, MAX(started_at) AS latest, $aggregates '
+        'FROM works WHERE $cond '
+        'GROUP BY tk ORDER BY secs DESC, k LIMIT $reportGroupsLimit',
+        [defaultTopic, ...win.params],
+      );
+      groupOut = rows
+          .map(
+            (g) => <String, Object?>{
+              'key': g['k'],
+              'topic_key': g['tk'],
+              'group': g['g'],
+              ...numbers(g),
+            },
+          )
+          .toList();
+    } else {
+      final String keyExpr;
+      final String orderBy;
+      if (resolvedGroup == 'day') {
+        keyExpr = "COALESCE(date(started_at, 'localtime'), '?')";
+        orderBy = 'k DESC';
+      } else {
+        keyExpr = "COALESCE(NULLIF(agent, ''), 'unknown')";
+        orderBy = 'secs DESC, k';
+      }
+      final rows = db.select(
+        'SELECT $keyExpr AS k, $aggregates FROM works WHERE $cond '
+        'GROUP BY k ORDER BY $orderBy LIMIT $reportGroupsLimit',
+        win.params,
+      );
+      groupOut = rows
+          .map((g) => <String, Object?>{'key': g['k'], ...numbers(g)})
+          .toList();
+    }
 
     final billingRows = db.select(
       "SELECT COALESCE(billing, 'unset') AS k, "
@@ -1279,19 +1363,6 @@ class Store {
       win.params,
     );
 
-    double? roundMoney(Object? value) {
-      if (value is! num || !value.isFinite) return null;
-      return double.parse(value.toDouble().toStringAsFixed(6));
-    }
-
-    Map<String, Object?> numbers(Row r) => <String, Object?>{
-      'works': (r['n'] as int?) ?? 0,
-      'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
-      'input_tokens': r['itok'] is num ? (r['itok'] as num).toInt() : null,
-      'output_tokens': r['otok'] is num ? (r['otok'] as num).toInt() : null,
-      'cost_usd': roundMoney(r['cost']),
-    };
-
     return <String, Object?>{
       'period': <String, Object?>{
         'from': win.cutoff != null ? _isoUtc(win.cutoff!) : null,
@@ -1302,11 +1373,10 @@ class Store {
       'filters': <String, Object?>{
         'topic': win.topicFilter,
         'agent': win.agentFilter,
+        'group': win.groupFilter,
       },
-      'totals': numbers(totalRow),
-      'groups': groupRows
-          .map((g) => <String, Object?>{'key': g['k'], ...numbers(g)})
-          .toList(),
+      'totals': totals,
+      'groups': groupOut,
       'by_billing': billingRows
           .map(
             (b) => <String, Object?>{
@@ -1325,6 +1395,7 @@ class Store {
               'id': r['id'],
               'title': r['title'],
               'topic': r['topic'],
+              'group': groupResolver.assign(r['topic'], r['title'], r['agent']),
               'agent': r['agent'],
               'status': r['status'],
               'outcome': r['outcome'],
@@ -1340,6 +1411,201 @@ class Store {
           .toList(),
       'items_truncated': itemRows.length > reportItemsLimit,
     };
+  });
+
+  String _liveExpr(int now) =>
+      "(CASE WHEN status = 'active' THEN active_seconds + MAX(0, $now - "
+      "COALESCE(CAST(strftime('%s', updated_at) AS INTEGER), $now)) "
+      'ELSE active_seconds END)';
+
+  /// Group rows for `group_by: "group"`: `id`, `name`, `color`, `icon`, `works`,
+  /// `seconds`, `tokens`, `cost_usd`, `share` and the top 10 `topics`, plus the
+  /// usual `key`/`active_seconds`/`input_tokens`/`output_tokens`. Ordered by
+  /// time (desc), then group order (Uncategorised last on ties).
+  List<Map<String, Object?>> _groupRows(
+    Database db,
+    String cond,
+    List<Object?> params,
+    String liveExpr,
+    TopicGroups groups,
+    Map<String, Object?> totals,
+  ) {
+    final rows = db.select(
+      'SELECT aim_group(topic, title, agent) AS g, COUNT(*) AS n, '
+      'SUM($liveExpr) AS secs, SUM(input_tokens) AS itok, '
+      'SUM(output_tokens) AS otok, SUM(cost_usd) AS cost '
+      'FROM works WHERE $cond GROUP BY g',
+      params,
+    );
+    final topicRows = db.select(
+      'SELECT aim_group(topic, title, agent) AS g, aim_topic_key(topic) AS tk, '
+      "COALESCE(NULLIF(topic, ''), ?) AS t, MAX(started_at) AS latest, "
+      'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(cost_usd) AS cost '
+      'FROM works WHERE $cond GROUP BY g, tk ORDER BY secs DESC, t '
+      'LIMIT $rollupRowsLimit',
+      [defaultTopic, ...params],
+    );
+    final topicsByGroup = <String, List<Map<String, Object?>>>{};
+    for (final r in topicRows) {
+      final list = topicsByGroup.putIfAbsent(r['g'] as String, () => []);
+      if (list.length >= groupTopicsLimit) continue;
+      list.add(<String, Object?>{
+        'topic': r['t'],
+        'topic_key': r['tk'],
+        'works': (r['n'] as int?) ?? 0,
+        'seconds': ((r['secs'] as num?) ?? 0).toInt(),
+        'cost_usd': _roundMoney(r['cost']),
+      });
+    }
+    final totalSecs = (totals['active_seconds'] as int?) ?? 0;
+    final totalWorks = (totals['works'] as int?) ?? 0;
+    final out = <Map<String, Object?>>[];
+    for (final r in rows) {
+      final id = r['g'] as String;
+      final info = groups.info(id);
+      final secs = ((r['secs'] as num?) ?? 0).toInt();
+      final works = (r['n'] as int?) ?? 0;
+      final itok = r['itok'] is num ? (r['itok'] as num).toInt() : null;
+      final otok = r['otok'] is num ? (r['otok'] as num).toInt() : null;
+      final share = totalSecs > 0
+          ? secs / totalSecs
+          : (totalWorks > 0 ? works / totalWorks : 0.0);
+      out.add(<String, Object?>{
+        'key': info.id,
+        'id': info.id,
+        'name': info.name,
+        'color': info.color,
+        'icon': info.icon,
+        'position': info.position,
+        'works': works,
+        'seconds': secs,
+        'active_seconds': secs,
+        'tokens': (itok == null && otok == null) ? null : (itok ?? 0) + (otok ?? 0),
+        'input_tokens': itok,
+        'output_tokens': otok,
+        'cost_usd': _roundMoney(r['cost']),
+        'share': double.parse(share.clamp(0.0, 1.0).toStringAsFixed(4)),
+        'topics': topicsByGroup[id] ?? const <Map<String, Object?>>[],
+      });
+    }
+    out.sort((a, b) {
+      final c = (b['seconds'] as int).compareTo(a['seconds'] as int);
+      if (c != 0) return c;
+      return (a['position'] as int).compareTo(b['position'] as int);
+    });
+    for (final row in out) {
+      row.remove('position');
+    }
+    return out;
+  }
+
+  static double? _roundMoney(Object? value) {
+    if (value is! num || !value.isFinite) return null;
+    return double.parse(value.toDouble().toStringAsFixed(6));
+  }
+
+  /// Per (group, local start day, agent) rollup for stats (task 07).
+  ///
+  /// The window is the last [days] days (`null` = everything kept) with the same
+  /// membership rule as [report]. When [splitDays] is set, rows of works that
+  /// fall outside the last [splitDays] days are flagged `previous: true` (used
+  /// for "this period vs last"). Rows: `{group, day, agent, previous, works,
+  /// active_seconds, cost_usd}`.
+  List<Map<String, Object?>> rollup({
+    Object? days = 7,
+    int? splitDays,
+    Object? topic,
+    Object? agent,
+    Object? group,
+  }) => _guard((db) {
+    final now = _now();
+    _refreshGroups();
+    final win = _buildWindow(
+      days: days,
+      topic: topic,
+      agent: agent,
+      group: group,
+      now: now,
+      allowAll: true,
+    );
+    final liveExpr = _liveExpr(now);
+    final String prevExpr;
+    final prevParams = <Object?>[];
+    if (splitDays != null) {
+      prevExpr =
+          "(CASE WHEN status IN ('active','paused') OR "
+          'COALESCE(ended_at, updated_at) >= ? THEN 0 ELSE 1 END)';
+      prevParams.add(_isoUtc(now - splitDays.clamp(1, maxDays * 2) * 86400));
+    } else {
+      prevExpr = '0';
+    }
+    final rows = db.select(
+      'SELECT aim_group(topic, title, agent) AS g, '
+      "COALESCE(date(started_at, 'localtime'), '?') AS d, "
+      "COALESCE(NULLIF(agent, ''), 'unknown') AS a, $prevExpr AS prev, "
+      'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(cost_usd) AS cost '
+      'FROM works WHERE ${win.where.join(' AND ')} '
+      'GROUP BY g, d, a, prev ORDER BY d, g, a LIMIT $rollupRowsLimit',
+      [...prevParams, ...win.params],
+    );
+    return rows
+        .map(
+          (r) => <String, Object?>{
+            'group': r['g'],
+            'day': r['d'],
+            'agent': r['a'],
+            'previous': r['prev'] == 1,
+            'works': (r['n'] as int?) ?? 0,
+            'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
+            'cost_usd': _roundMoney(r['cost']),
+          },
+        )
+        .toList();
+  });
+
+  /// Every work of the window for CSV export (oldest first, at most
+  /// [exportRowsLimit]), with its computed `group` id.
+  List<Map<String, Object?>> exportWorks({
+    Object? days = 30,
+    Object? topic,
+    Object? agent,
+    Object? group,
+  }) => _guard((db) {
+    final now = _now();
+    _refreshGroups();
+    final win = _buildWindow(
+      days: days,
+      topic: topic,
+      agent: agent,
+      group: group,
+      now: now,
+      allowAll: true,
+    );
+    final rows = db.select(
+      'SELECT *, ${_liveExpr(now)} AS live_secs FROM works '
+      'WHERE ${win.where.join(' AND ')} '
+      'ORDER BY started_at, id LIMIT $exportRowsLimit',
+      win.params,
+    );
+    return rows
+        .map(
+          (r) => <String, Object?>{
+            'started_at': r['started_at'],
+            'ended_at': r['ended_at'],
+            'title': r['title'],
+            'topic': r['topic'],
+            'group': groupResolver.assign(r['topic'], r['title'], r['agent']),
+            'agent': r['agent'],
+            'model': r['model'],
+            'active_seconds': ((r['live_secs'] as num?) ?? 0).toInt(),
+            'input_tokens': r['input_tokens'],
+            'output_tokens': r['output_tokens'],
+            'cost_usd': r['cost_usd'],
+            'outcome': r['outcome'],
+            'status': r['status'],
+          },
+        )
+        .toList();
   });
 
   /// Plain readable Markdown for a [report] result (English in v1).
@@ -1388,8 +1654,18 @@ class Store {
 
     final groups = report['groups'] is List ? report['groups'] as List : const [];
     if (groups.isNotEmpty) {
-      const titles = {'day': 'By day', 'topic': 'By topic', 'agent': 'By agent'};
-      const columns = {'day': 'Day', 'topic': 'Topic', 'agent': 'Agent'};
+      const titles = {
+        'day': 'By day',
+        'topic': 'By topic',
+        'agent': 'By agent',
+        'group': 'By group',
+      };
+      const columns = {
+        'day': 'Day',
+        'topic': 'Topic',
+        'agent': 'Agent',
+        'group': 'Group',
+      };
       lines.addAll([
         '',
         '## ${titles[groupBy]}',
@@ -1399,8 +1675,9 @@ class Store {
       ]);
       for (final rawGroup in groups.take(reportGroupsLimit)) {
         if (rawGroup is! Map) continue;
+        final label = groupBy == 'group' ? rawGroup['name'] : rawGroup['key'];
         lines.add(
-          '| ${mdInline(rawGroup['key'])} | '
+          '| ${mdInline(label)} | '
           '${_clampInt(rawGroup['works'], 0, 1000000000, 0)} | '
           '${_formatSeconds(rawGroup['active_seconds'])} |',
         );
@@ -1700,6 +1977,7 @@ Store openStore({
   );
   final dbPath = prepareDbFiles(dir, expectedUid: expectedUid);
   final topicCache = TopicKeyCache(capacity: topicCacheCapacity);
+  final groupResolver = TopicGroupResolver();
 
   Database? db;
   try {
@@ -1715,6 +1993,12 @@ Store openStore({
       argumentCount: const AllowedArgumentCount(1),
       deterministic: true,
       function: (args) => topicCache.loose(args[0]),
+    );
+    db.createFunction(
+      functionName: 'aim_group',
+      argumentCount: const AllowedArgumentCount(3),
+      deterministic: false,
+      function: (args) => groupResolver.assign(args[0], args[1], args[2]),
     );
     db.execute('PRAGMA busy_timeout = $busyTimeoutMs');
     final mode = db
@@ -1753,6 +2037,7 @@ Store openStore({
     dir,
     dbPath,
     topicCache: topicCache,
+    groupResolver: groupResolver,
     configPath: configPath,
     environment: environment,
     clock: clock,
@@ -1809,6 +2094,7 @@ Store openStoreReadOnly({
   }
 
   final topicCache = TopicKeyCache(capacity: topicCacheCapacity);
+  final groupResolver = TopicGroupResolver();
   Database? db;
   try {
     // Open readWrite + immediate PRAGMA query_only=ON so SQLite can read WAL
@@ -1827,6 +2113,12 @@ Store openStoreReadOnly({
       argumentCount: const AllowedArgumentCount(1),
       deterministic: true,
       function: (args) => topicCache.loose(args[0]),
+    );
+    db.createFunction(
+      functionName: 'aim_group',
+      argumentCount: const AllowedArgumentCount(3),
+      deterministic: false,
+      function: (args) => groupResolver.assign(args[0], args[1], args[2]),
     );
     final ver = _userVersion(db);
     if (ver < schemaVersion) {
@@ -1855,6 +2147,7 @@ Store openStoreReadOnly({
     dir,
     dbPath,
     topicCache: topicCache,
+    groupResolver: groupResolver,
     configPath: configPath,
     environment: environment,
     clock: clock,

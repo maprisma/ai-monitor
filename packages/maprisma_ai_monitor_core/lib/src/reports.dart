@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'paths.dart';
 import 'sanitize.dart';
 import 'store.dart';
+import 'topic_groups.dart';
 
 const int defaultHistoryDays = 30;
 const int defaultExportDays = 30;
@@ -19,7 +20,23 @@ const int maxListWorks = 100;
 const int maxAgentQueries = 20;
 
 const List<String> validPeriods = <String>['7d', '30d', 'all'];
-const List<String> validExportFormats = <String>['markdown'];
+const List<String> validExportFormats = <String>['markdown', 'csv'];
+
+/// CSV export columns (task 07), in order.
+const List<String> csvColumns = <String>[
+  'started_at',
+  'ended_at',
+  'title',
+  'topic',
+  'group',
+  'agent',
+  'model',
+  'active_seconds',
+  'input_tokens',
+  'output_tokens',
+  'cost_usd',
+  'outcome',
+];
 
 final RegExp _controlInlineRe = RegExp(
   '[\x00-\x1f\x7f-\x9f'
@@ -237,12 +254,14 @@ List<Map<String, Object?>> historyReport(
   Object? days = defaultHistoryDays,
   Object? topic,
   Object? agent,
+  Object? group,
 }) {
   final cleanDays = _validateDays(days, defaultHistoryDays);
   final works = store.list(
     days: cleanDays,
     topic: topic,
     agent: agent,
+    group: group,
     status: 'all',
     limit: maxListWorks,
   );
@@ -306,8 +325,10 @@ List<Map<String, Object?>> _buildDaily(
   int dailyDays,
   int nowTs,
   Map<String, Object?> repDay,
-  List<Map<String, Object?>> agentGroups,
-) {
+  List<Map<String, Object?>> agentGroups, {
+  Object? group,
+  List<Map<String, Object?>> rollupRows = const [],
+}) {
   final today = _localDate(nowTs);
   final calendarDays = List<String>.generate(
     dailyDays,
@@ -350,7 +371,12 @@ List<Map<String, Object?>> _buildDaily(
       final folded = agentName.toLowerCase();
       if (!seenFold.add(folded)) continue;
       queried++;
-      final sub = store.report(days: dailyDays, groupBy: 'day', agent: agentName);
+      final sub = store.report(
+        days: dailyDays,
+        groupBy: 'day',
+        agent: agentName,
+        group: group,
+      );
       final subGroups = (sub['groups'] as List? ?? const []).cast<Map<String, Object?>>();
       for (final dayGrp in subGroups) {
         final day = dayGrp['key']?.toString();
@@ -369,23 +395,64 @@ List<Map<String, Object?>> _buildDaily(
     }
   }
 
-  return calendarDays.map((day) {
-    final entries = perDayAgent[day]!.entries.where((e) => e.value > 0).toList()
+  final perDayGroup = <String, Map<String, int>>{
+    for (final d in calendarDays) d: <String, int>{},
+  };
+  for (final row in rollupRows) {
+    if (row['previous'] == true) continue;
+    final day = row['day']?.toString();
+    if (day == null || !daySet.contains(day)) continue;
+    final id = (row['group'] ?? uncategorisedGroupId).toString();
+    final bucket = perDayGroup[day]!;
+    bucket[id] = (bucket[id] ?? 0) + _intSeconds(row['active_seconds']);
+  }
+
+  Map<String, int> sortedPositive(Map<String, int> raw) {
+    final entries = raw.entries.where((e) => e.value > 0).toList()
       ..sort((a, b) {
         final c = b.value.compareTo(a.value);
         return c != 0 ? c : a.key.compareTo(b.key);
       });
+    return <String, int>{for (final e in entries) e.key: e.value};
+  }
+
+  return calendarDays.map((day) {
     return <String, Object?>{
       'day': day,
       'active_seconds': dayTotals[day]!,
-      'by_agent': <String, int>{for (final e in entries) e.key: e.value},
+      'by_agent': sortedPositive(perDayAgent[day]!),
+      'by_group': sortedPositive(perDayGroup[day]!),
     };
   }).toList();
 }
 
-/// Aggregate totals, agent/topic shares, billing breakdown, and daily series
-/// for `"7d"`, `"30d"`, or `"all"`.
-Map<String, Object?> statsReport(Store store, {Object? period = '7d'}) {
+/// ISO 8601 week (`YYYY-Www`) of a local `YYYY-MM-DD` day, or `null`.
+String? isoWeekOf(String day) {
+  final parsed = DateTime.tryParse(day);
+  if (parsed == null || day.length != 10) return null;
+  final d = DateTime.utc(parsed.year, parsed.month, parsed.day);
+  final thursday = d.add(Duration(days: 4 - d.weekday));
+  final yearStart = DateTime.utc(thursday.year, 1, 1);
+  final week = thursday.difference(yearStart).inDays ~/ 7 + 1;
+  return '${_pad4(thursday.year)}-W${_pad2(week)}';
+}
+
+/// Aggregate totals, agent/topic/group shares, billing breakdown, and daily
+/// series for `"7d"`, `"30d"`, or `"all"`, optionally only for one topic
+/// [group] (task 07).
+///
+/// Task 07 adds `by_group` (group rows of [Store.report] with
+/// `group_by: "group"`), `daily[].by_group`, `group_weekly`
+/// (`[{week, active_seconds, by_group}]`, ISO weeks, oldest first),
+/// `group_agent` (`[{group, agent, works, active_seconds, cost_usd}]`),
+/// `group_trend` (`[{group, seconds, previous_seconds, delta_seconds}]`, this
+/// period vs the previous period of the same length; empty for `"all"`), and
+/// `groups` (display info of every group in order, Uncategorised last).
+Map<String, Object?> statsReport(
+  Store store, {
+  Object? period = '7d',
+  Object? group,
+}) {
   final resolved = period ?? '7d';
   if (resolved is! String || !validPeriods.contains(resolved)) {
     throw ReportError('period must be "7d", "30d", or "all".');
@@ -404,9 +471,16 @@ Map<String, Object?> statsReport(Store store, {Object? period = '7d'}) {
     dailyDays = 30;
   }
 
-  final repAgent = store.report(days: days, groupBy: 'agent');
-  final repTopic = store.report(days: days, groupBy: 'topic');
-  final repDay = store.report(days: dailyDays, groupBy: 'day');
+  final repAgent = store.report(days: days, groupBy: 'agent', group: group);
+  final repTopic = store.report(days: days, groupBy: 'topic', group: group);
+  final repDay = store.report(days: dailyDays, groupBy: 'day', group: group);
+  final repGroup = store.report(days: days, groupBy: 'group', group: group);
+  final groupsCfg = store.topicGroups();
+  final rollupRows = store.rollup(
+    days: days == null ? null : days * 2,
+    splitDays: days,
+    group: group,
+  );
   final nowTs = _storeNowTs(store, repAgent);
 
   final rawTotals = repAgent['totals'] is Map
@@ -428,12 +502,29 @@ Map<String, Object?> statsReport(Store store, {Object? period = '7d'}) {
 
   final byAgent = _buildShares(agentGroups, totalSeconds, totalWorks);
   final byTopic = _buildShares(topicGroups, totalSeconds, totalWorks);
+  for (var i = 0; i < byTopic.length && i < topicGroups.length; i++) {
+    byTopic[i]['topic_key'] = topicGroups[i]['topic_key'];
+    byTopic[i]['group'] = topicGroups[i]['group'] ?? uncategorisedGroupId;
+  }
+  final byGroup = (repGroup['groups'] as List? ?? const [])
+      .cast<Map<String, Object?>>();
 
   final dailyAgents = dailyDays == days
       ? agentGroups
-      : ((store.report(days: dailyDays, groupBy: 'agent')['groups'] as List? ?? const [])
+      : ((store.report(days: dailyDays, groupBy: 'agent', group: group)['groups']
+                    as List? ??
+                const [])
             .cast<Map<String, Object?>>());
-  final daily = _buildDaily(store, dailyDays, nowTs, repDay, dailyAgents);
+  final daily = _buildDaily(
+    store,
+    dailyDays,
+    nowTs,
+    repDay,
+    dailyAgents,
+    group: group,
+    rollupRows: rollupRows,
+  );
+  final groupExtras = _groupExtras(rollupRows, groupsCfg, hasPrevious: days != null);
 
   final rawBilling = (repAgent['by_billing'] as List? ?? const []).take(20);
   final byBilling = <Map<String, Object?>>[];
@@ -455,22 +546,129 @@ Map<String, Object?> statsReport(Store store, {Object? period = '7d'}) {
     });
   }
 
+  final groupInfos = <Map<String, Object?>>[
+    for (final id in [...groupsCfg.ids, uncategorisedGroupId])
+      () {
+        final info = groupsCfg.info(id);
+        return <String, Object?>{
+          'id': info.id,
+          'name': info.name,
+          'color': info.color,
+          'icon': info.icon,
+        };
+      }(),
+  ];
+
   return <String, Object?>{
     'period': resolved,
+    'filters': <String, Object?>{'group': repAgent['filters'] is Map
+        ? (repAgent['filters'] as Map)['group']
+        : null},
     'totals': totals,
     'by_agent': byAgent,
     'by_topic': byTopic,
+    'by_group': byGroup,
     'by_billing': byBilling,
     'daily': daily,
+    'group_weekly': groupExtras.weekly,
+    'group_agent': groupExtras.agent,
+    'group_trend': groupExtras.trend,
+    'groups': groupInfos,
   };
+}
+
+({
+  List<Map<String, Object?>> weekly,
+  List<Map<String, Object?>> agent,
+  List<Map<String, Object?>> trend,
+}) _groupExtras(
+  List<Map<String, Object?>> rows,
+  TopicGroups groups, {
+  required bool hasPrevious,
+}) {
+  int position(String id) => groups.info(id).position;
+
+  final weeks = <String, Map<String, int>>{};
+  final agentCells = <String, Map<String, Object?>>{};
+  final current = <String, int>{};
+  final previous = <String, int>{};
+  for (final row in rows) {
+    final id = (row['group'] ?? uncategorisedGroupId).toString();
+    final secs = _intSeconds(row['active_seconds']);
+    if (row['previous'] == true) {
+      previous[id] = (previous[id] ?? 0) + secs;
+      continue;
+    }
+    current[id] = (current[id] ?? 0) + secs;
+    final week = isoWeekOf((row['day'] ?? '').toString());
+    if (week != null) {
+      final bucket = weeks.putIfAbsent(week, () => <String, int>{});
+      bucket[id] = (bucket[id] ?? 0) + secs;
+    }
+    final agentName = (row['agent'] ?? 'unknown').toString();
+    final cell = agentCells.putIfAbsent(
+      '$id\u0000$agentName',
+      () => <String, Object?>{
+        'group': id,
+        'agent': agentName,
+        'works': 0,
+        'active_seconds': 0,
+        'cost_usd': null,
+      },
+    );
+    cell['works'] = (cell['works'] as int) + _intSeconds(row['works']);
+    cell['active_seconds'] = (cell['active_seconds'] as int) + secs;
+    final cost = _nullableCost(row['cost_usd']);
+    if (cost != null) {
+      cell['cost_usd'] = _nullableCost(((cell['cost_usd'] as double?) ?? 0) + cost);
+    }
+  }
+
+  final weekly = (weeks.keys.toList()..sort()).map((week) {
+    final byGroup = weeks[week]!;
+    final ids = byGroup.keys.toList()
+      ..sort((a, b) => position(a).compareTo(position(b)));
+    return <String, Object?>{
+      'week': week,
+      'active_seconds': byGroup.values.fold<int>(0, (a, b) => a + b),
+      'by_group': <String, int>{for (final id in ids) id: byGroup[id]!},
+    };
+  }).toList();
+
+  final agent = agentCells.values.toList()
+    ..sort((a, b) {
+      final c = position(a['group'] as String).compareTo(position(b['group'] as String));
+      if (c != 0) return c;
+      final d = (b['active_seconds'] as int).compareTo(a['active_seconds'] as int);
+      return d != 0 ? d : (a['agent'] as String).compareTo(b['agent'] as String);
+    });
+
+  final trend = <Map<String, Object?>>[];
+  if (hasPrevious) {
+    final ids = {...current.keys, ...previous.keys}.toList()
+      ..sort((a, b) => position(a).compareTo(position(b)));
+    for (final id in ids) {
+      final now = current[id] ?? 0;
+      final before = previous[id] ?? 0;
+      trend.add(<String, Object?>{
+        'group': id,
+        'seconds': now,
+        'previous_seconds': before,
+        'delta_seconds': now - before,
+      });
+    }
+  }
+  return (weekly: weekly, agent: agent, trend: trend);
 }
 
 String _renderExportMarkdown(
   Map<String, Object?> period,
   Map<String, Object?> totals,
   List<Map<String, Object?>> daysGrouped,
-  int cleanDays,
-) {
+  int cleanDays, {
+  List<Map<String, Object?>> byGroup = const [],
+  String Function(String id, String name)? groupLabel,
+}) {
   String sliceDate(Object? v) {
     final s = v?.toString() ?? '';
     return _mdInlineCap(s.length >= 10 ? s.substring(0, 10) : s, cap: 20);
@@ -503,6 +701,27 @@ String _renderExportMarkdown(
   }
   if (usageBits.isNotEmpty) {
     lines.add(usageBits.join(' \u00b7 '));
+  }
+
+  if (byGroup.isNotEmpty) {
+    lines.addAll([
+      '',
+      '## By group',
+      '',
+      '| Group | Works | Active time | Share |',
+      '| --- | ---: | ---: | ---: |',
+    ]);
+    for (final row in byGroup) {
+      final id = (row['id'] ?? uncategorisedGroupId).toString();
+      final name = (row['name'] ?? id).toString();
+      final label = groupLabel?.call(id, name) ?? name;
+      final share = (row['share'] as num?)?.toDouble() ?? 0.0;
+      lines.add(
+        '| ${_mdInlineCap(label, cap: 60)} | ${_intSeconds(row['works'])} | '
+        '${_formatDuration(_intSeconds(row['active_seconds']))} | '
+        '${(share * 100).round()}% |',
+      );
+    }
   }
 
   if (daysGrouped.isEmpty) {
@@ -557,18 +776,68 @@ String _renderExportMarkdown(
   return '${lines.join('\n')}\n';
 }
 
-/// Export work history atomically as Markdown (`0700` dir, `0600` file) and
-/// return the written file path.
+/// One CSV cell: RFC 4180 quoting; text starting with `=`, `+`, `-` or `@` is
+/// prefixed with `'` (spreadsheet formula injection guard).
+String csvCell(Object? value) {
+  var text = switch (value) {
+    null => '',
+    final double d => d.isFinite
+        ? d.toStringAsFixed(6).replaceFirst(RegExp(r'\.?0+$'), '')
+        : '',
+    _ => value.toString(),
+  };
+  if (text.isNotEmpty && '=+-@'.contains(text[0])) text = "'$text";
+  if (text.contains(RegExp('[",\r\n]'))) {
+    text = '"${text.replaceAll('"', '""')}"';
+  }
+  return text;
+}
+
+/// Render CSV (header + one row per work, CRLF line ends) for [works] from
+/// [Store.exportWorks]. [groupLabel] turns a group id into the shown name.
+String renderCsv(
+  List<Map<String, Object?>> works, {
+  required String Function(String id) groupLabel,
+}) {
+  final buf = StringBuffer()..write('${csvColumns.join(',')}\r\n');
+  for (final w in works) {
+    final cells = <Object?>[
+      for (final col in csvColumns)
+        switch (col) {
+          'group' => groupLabel((w['group'] ?? uncategorisedGroupId).toString()),
+          'topic' => () {
+            final t = (w['topic'] ?? '').toString();
+            return t.isEmpty ? defaultTopic : t;
+          }(),
+          _ => w[col],
+        },
+    ];
+    buf.write('${cells.map(csvCell).join(',')}\r\n');
+  }
+  return buf.toString();
+}
+
+/// Export work history atomically as Markdown or CSV (`0700` dir, `0600` file)
+/// and return the written file path.
+///
+/// Markdown covers every topic and agent of the span and has a "By group"
+/// section; CSV (task 07) has one row per work and honours the same
+/// [topic]/[agent]/[group] filters as the view. [groupLabel] maps a group id
+/// (and its English name) to the shown name (default: the English name).
 String exportReport(
   Store store, {
   Object? days = defaultExportDays,
   Object? fmt = 'markdown',
+  Object? topic,
+  Object? agent,
+  Object? group,
+  String Function(String id, String name)? groupLabel,
   String? targetDir,
   Map<String, String>? environment,
   int? expectedUid,
 }) {
   if (fmt is! String || !validExportFormats.contains(fmt)) {
-    throw ReportError('fmt must be "markdown".');
+    throw ReportError('fmt must be "markdown" or "csv".');
   }
   final cleanDays = _validateDays(days, defaultExportDays);
 
@@ -603,7 +872,10 @@ String exportReport(
       : const <String, Object?>{};
   final daysGrouped = historyReport(store, days: cleanDays);
 
-  final destPath = p.join(directory, 'ai-monitor-$todayDay.md');
+  final destPath = p.join(
+    directory,
+    'ai-monitor-$todayDay.${fmt == 'csv' ? 'csv' : 'md'}',
+  );
   final destInfo = fileIdentity(destPath, noFollow: true);
   if (destInfo != null) {
     final uid = expectedUid ?? fileOwnerUid;
@@ -619,7 +891,36 @@ String exportReport(
     }
   }
 
-  final content = _renderExportMarkdown(period, totals, daysGrouped, cleanDays);
+  final String content;
+  if (fmt == 'csv') {
+    final groups = store.topicGroups();
+    final works = store.exportWorks(
+      days: cleanDays,
+      topic: topic,
+      agent: agent,
+      group: group,
+    );
+    content = renderCsv(
+      works,
+      groupLabel: (id) {
+        final name = groups.info(id).name;
+        return groupLabel?.call(id, name) ?? name;
+      },
+    );
+  } else {
+    final byGroup = (store.report(days: cleanDays, groupBy: 'group')['groups']
+                as List? ??
+            const [])
+        .cast<Map<String, Object?>>();
+    content = _renderExportMarkdown(
+      period,
+      totals,
+      daysGrouped,
+      cleanDays,
+      byGroup: byGroup,
+      groupLabel: groupLabel,
+    );
+  }
   try {
     atomicPrivateWrite(destPath, content, privateFolder: true);
   } on FileSystemException catch (e) {

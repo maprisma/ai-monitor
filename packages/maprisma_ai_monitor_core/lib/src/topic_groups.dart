@@ -1,0 +1,586 @@
+/// Topic groups (task 07): a two-level grouping (group → topic) computed when
+/// works are read, from `config.json["topic_groups"]` (shared with the Omarchy
+/// plugin's `store.py`).
+///
+/// Contract: `docs/tasks/07-topic-groups.md`. Assignment order:
+/// 1. pinned topic (first group whose `topics` holds the item's topic key),
+/// 2. rules (groups in order, rules in order, first match),
+/// 3. otherwise [uncategorisedGroupId].
+library;
+
+import 'dart:collection';
+import 'dart:math';
+
+import 'sanitize.dart';
+import 'topics.dart';
+import 'unicode_casefold.dart';
+
+const String uncategorisedGroupId = 'uncategorised';
+const int topicGroupsVersion = 1;
+const int maxTopicGroups = 32;
+const int maxGroupTopics = 500;
+const int maxGroupRules = 20;
+const int groupNameMax = 40;
+const int ruleTextMax = 80;
+
+const List<String> ruleFields = <String>['topic', 'title', 'agent'];
+const List<String> ruleMatches = <String>['contains', 'is', 'regex'];
+
+/// Shared icon names (each toolkit maps them to its own symbol).
+const List<String> topicGroupIcons = <String>[
+  'code',
+  'mail',
+  'image',
+  'computer',
+  'edit',
+  'school',
+  'home',
+  'event',
+  'folder',
+  'help',
+  'chart',
+  'music',
+  'game',
+  'work',
+  'star',
+  'build',
+];
+
+final RegExp groupIdRe = RegExp(r'^[a-z0-9][a-z0-9-]{0,31}$');
+final RegExp _colorRe = RegExp(r'^#[0-9a-fA-F]{6}$');
+final RegExp _ruleControlRe = RegExp('[\x00-\x1f\x7f-\x9f]');
+
+/// One default group from the contract's §5 table.
+typedef DefaultGroup = ({
+  String id,
+  String name,
+  String color,
+  String icon,
+  List<String> rules,
+});
+
+const List<DefaultGroup> defaultTopicGroups = <DefaultGroup>[
+  (
+    id: 'coding',
+    name: 'Vibe coding',
+    color: '#4dd6c8',
+    icon: 'code',
+    rules: ['code', 'app', 'plugin', 'website', 'maprisma', 'script', 'bug'],
+  ),
+  (
+    id: 'mail',
+    name: 'Mail & Office',
+    color: '#f5a97f',
+    icon: 'mail',
+    rules: ['mail', 'email', 'office', 'calendar', 'invoice'],
+  ),
+  (
+    id: 'media',
+    name: 'Images & Media',
+    color: '#c6a0f6',
+    icon: 'image',
+    rules: ['image', 'photo', 'picture', 'video', 'audio', 'design'],
+  ),
+  (
+    id: 'system',
+    name: 'PC setup & System',
+    color: '#8aadf4',
+    icon: 'computer',
+    rules: [
+      'setup',
+      'linux',
+      'system',
+      'desktop',
+      'driver',
+      'install',
+      'omarchy',
+      'kde',
+      'cosmic',
+      'hyprland',
+    ],
+  ),
+  (
+    id: 'writing',
+    name: 'Writing',
+    color: '#eed49f',
+    icon: 'edit',
+    rules: ['writing', 'text', 'letter', 'docs', 'translation'],
+  ),
+  (
+    id: 'research',
+    name: 'Research & Learning',
+    color: '#a6da95',
+    icon: 'school',
+    rules: ['research', 'learn', 'compare', 'study'],
+  ),
+  (
+    id: 'home',
+    name: 'Smart home',
+    color: '#f0c6c6',
+    icon: 'home',
+    rules: ['home assistant', 'smart home', 'lights', 'hue'],
+  ),
+  (
+    id: 'personal',
+    name: 'Planning & Personal',
+    color: '#ee99a0',
+    icon: 'event',
+    rules: ['plan', 'trip', 'holiday', 'recipe', 'shopping'],
+  ),
+];
+
+const String uncategorisedName = 'Uncategorised';
+const String uncategorisedColor = '#6e738d';
+const String uncategorisedIcon = 'help';
+
+/// Palette for user groups without a colour: the default colours in §5 order,
+/// picked by the group's position (cycling).
+List<String> get topicGroupPalette =>
+    defaultTopicGroups.map((g) => g.color).toList(growable: false);
+
+DefaultGroup? defaultGroupOf(String id) {
+  for (final g in defaultTopicGroups) {
+    if (g.id == id) return g;
+  }
+  return null;
+}
+
+/// Error raised when a requested topic-group change is invalid.
+class TopicGroupsError implements Exception {
+  TopicGroupsError(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Casefold + space folding used by `contains`/`is` rules (the same folding as
+/// [topicKey], without its cap or secret redaction).
+String ruleFold(Object? value) {
+  final text = value is String ? value : (value == null ? '' : value.toString());
+  return unicodeCasefold(collapseSpaces(text.replaceAll(_ruleControlRe, ' ')));
+}
+
+/// Clean a group name: control chars removed, whitespace folded, at most 40 chars.
+String cleanGroupName(Object? raw) =>
+    raw is String ? sanitizeText(raw, groupNameMax) : '';
+
+/// Clean rule text (control chars removed, outer spaces trimmed); `null` if it is
+/// empty or longer than [ruleTextMax].
+String? cleanRuleText(Object? raw) {
+  if (raw is! String) return null;
+  final text = raw.replaceAll(_ruleControlRe, ' ').trim();
+  final len = text.runes.length;
+  if (len < 1 || len > ruleTextMax) return null;
+  return text;
+}
+
+/// Compile a rule regex (case-insensitive, Unicode); `null` when invalid or too long.
+RegExp? compileRuleRegex(String text) {
+  if (text.isEmpty || text.runes.length > ruleTextMax) return null;
+  try {
+    return RegExp(text, caseSensitive: false, unicode: true);
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Why a rule cannot be saved, or `null` when it is valid.
+String? validateRule(String field, String match, String text) {
+  if (!ruleFields.contains(field)) return 'Unknown rule field: $field.';
+  if (!ruleMatches.contains(match)) return 'Unknown rule match: $match.';
+  final clean = cleanRuleText(text);
+  if (clean == null) {
+    return 'The rule text must be 1 to $ruleTextMax characters.';
+  }
+  if (match == 'regex' && compileRuleRegex(clean) == null) {
+    return 'This pattern is not a valid regular expression.';
+  }
+  return null;
+}
+
+final class GroupRule {
+  GroupRule._(this.field, this.match, this.text, this._folded, this._regex);
+
+  /// Build a validated rule, or `null` when any part is invalid.
+  static GroupRule? tryCreate(Object? field, Object? match, Object? text) {
+    if (field is! String || !ruleFields.contains(field)) return null;
+    if (match is! String || !ruleMatches.contains(match)) return null;
+    final clean = cleanRuleText(text);
+    if (clean == null) return null;
+    RegExp? regex;
+    if (match == 'regex') {
+      regex = compileRuleRegex(clean);
+      if (regex == null) return null;
+    }
+    return GroupRule._(field, match, clean, ruleFold(clean), regex);
+  }
+
+  final String field;
+  final String match;
+  final String text;
+  final String _folded;
+  final RegExp? _regex;
+
+  /// [value] is already folded (topic key for `topic`, [ruleFold] otherwise).
+  bool matchesFolded(String value) => switch (match) {
+    'contains' => _folded.isNotEmpty && value.contains(_folded),
+    'is' => value == _folded,
+    _ => _regex?.hasMatch(value) ?? false,
+  };
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'field': field,
+    'match': match,
+    'text': text,
+  };
+}
+
+final class TopicGroup {
+  TopicGroup({
+    required this.id,
+    this.name = '',
+    this.color = '',
+    this.icon = '',
+    List<String>? topics,
+    List<GroupRule>? rules,
+  }) : topics = topics ?? <String>[],
+       rules = rules ?? <GroupRule>[];
+
+  final String id;
+  String name;
+  String color;
+  String icon;
+  final List<String> topics;
+  final List<GroupRule> rules;
+
+  bool get isDefaultId => defaultGroupOf(id) != null;
+
+  /// English display name (UI translates default ids itself when [name] is empty).
+  String get displayName {
+    if (name.isNotEmpty) return name;
+    return defaultGroupOf(id)?.name ?? id;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'color': color,
+    'icon': icon,
+    'topics': List<String>.from(topics),
+    'rules': rules.map((r) => r.toJson()).toList(),
+  };
+
+  TopicGroup copy() => TopicGroup(
+    id: id,
+    name: name,
+    color: color,
+    icon: icon,
+    topics: List<String>.from(topics),
+    rules: List<GroupRule>.from(rules),
+  );
+}
+
+/// Display info for one group id (or [uncategorisedGroupId]).
+typedef GroupInfo = ({String id, String name, String color, String icon, int position});
+
+/// The cleaned `topic_groups` value plus assignment.
+final class TopicGroups {
+  TopicGroups(this.groups, {this.isDefault = false});
+
+  /// Defaults from §5: eight groups, no topics, default `topic contains` rules.
+  factory TopicGroups.defaults() => TopicGroups(
+    [
+      for (final d in defaultTopicGroups)
+        TopicGroup(
+          id: d.id,
+          rules: [
+            for (final word in d.rules) GroupRule.tryCreate('topic', 'contains', word)!,
+          ],
+        ),
+    ],
+    isDefault: true,
+  );
+
+  /// Clean a raw config value (`null` = key absent). Invalid entries are
+  /// dropped; an invalid top-level value means defaults.
+  factory TopicGroups.fromConfigValue(Object? raw) {
+    if (raw is! Map) return TopicGroups.defaults();
+    final rawGroups = raw['groups'];
+    if (rawGroups is! List) return TopicGroups.defaults();
+    final groups = <TopicGroup>[];
+    final seenIds = <String>{};
+    final seenTopics = <String>{};
+    for (final rg in rawGroups) {
+      if (groups.length >= maxTopicGroups) break;
+      if (rg is! Map) continue;
+      final id = rg['id'];
+      if (id is! String || !groupIdRe.hasMatch(id) || id == uncategorisedGroupId) {
+        continue;
+      }
+      if (!seenIds.add(id)) continue;
+      final color = rg['color'];
+      final icon = rg['icon'];
+      final topics = <String>[];
+      final rawTopics = rg['topics'];
+      if (rawTopics is List) {
+        for (final t in rawTopics.take(maxGroupTopics * 4)) {
+          if (topics.length >= maxGroupTopics) break;
+          if (t is! String) continue;
+          if (sanitizeText(t, fieldCaps['topic']!).isEmpty) continue;
+          final key = topicKey(t);
+          if (!seenTopics.add(key)) continue;
+          topics.add(key);
+        }
+      }
+      final rules = <GroupRule>[];
+      final rawRules = rg['rules'];
+      if (rawRules is List) {
+        for (final r in rawRules) {
+          if (rules.length >= maxGroupRules) break;
+          if (r is! Map) continue;
+          final rule = GroupRule.tryCreate(r['field'], r['match'], r['text']);
+          if (rule != null) rules.add(rule);
+        }
+      }
+      groups.add(
+        TopicGroup(
+          id: id,
+          name: cleanGroupName(rg['name']),
+          color: color is String && _colorRe.hasMatch(color) ? color.toLowerCase() : '',
+          icon: icon is String && topicGroupIcons.contains(icon) ? icon : '',
+          topics: topics,
+          rules: rules,
+        ),
+      );
+    }
+    return TopicGroups(groups);
+  }
+
+  /// Read from a whole `config.json` map (`null` config = unusable → defaults).
+  factory TopicGroups.fromConfig(Map<String, Object?>? config) {
+    if (config == null || !config.containsKey('topic_groups')) {
+      return TopicGroups.defaults();
+    }
+    final groups = TopicGroups.fromConfigValue(config['topic_groups']);
+    return groups;
+  }
+
+  final List<TopicGroup> groups;
+
+  /// `true` when the defaults are in effect because the key is absent/invalid.
+  final bool isDefault;
+
+  List<String> get ids => groups.map((g) => g.id).toList(growable: false);
+
+  TopicGroup? byId(String id) {
+    for (final g in groups) {
+      if (g.id == id) return g;
+    }
+    return null;
+  }
+
+  /// Whether [id] names a group here or is [uncategorisedGroupId].
+  bool knows(String id) => id == uncategorisedGroupId || byId(id) != null;
+
+  /// Display info (English name) for [id]; unknown ids become Uncategorised.
+  GroupInfo info(String id) {
+    for (var i = 0; i < groups.length; i++) {
+      final g = groups[i];
+      if (g.id != id) continue;
+      final def = defaultGroupOf(id);
+      final palette = topicGroupPalette;
+      final color = g.color.isNotEmpty
+          ? g.color
+          : (def?.color ?? palette[i % palette.length]);
+      final icon = g.icon.isNotEmpty ? g.icon : (def?.icon ?? 'folder');
+      return (id: id, name: g.displayName, color: color, icon: icon, position: i);
+    }
+    return (
+      id: uncategorisedGroupId,
+      name: uncategorisedName,
+      color: uncategorisedColor,
+      icon: uncategorisedIcon,
+      position: groups.length,
+    );
+  }
+
+  /// The group a topic key is pinned to, or `null`.
+  String? pinnedGroupOf(String key) {
+    for (final g in groups) {
+      if (g.topics.contains(key)) return g.id;
+    }
+    return null;
+  }
+
+  /// Assign an item to a group id (pinned topic > rules > uncategorised).
+  String groupOf({Object? topic, Object? title, Object? agent}) {
+    final key = topicKey(topic);
+    final pinned = pinnedGroupOf(key);
+    if (pinned != null) return pinned;
+    String? foldedTitle;
+    String? foldedAgent;
+    for (final g in groups) {
+      for (final rule in g.rules) {
+        final value = switch (rule.field) {
+          'topic' => key,
+          'title' => foldedTitle ??= ruleFold(title),
+          _ => foldedAgent ??= ruleFold(agent),
+        };
+        if (rule.matchesFolded(value)) return g.id;
+      }
+    }
+    return uncategorisedGroupId;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'version': topicGroupsVersion,
+    'groups': groups.map((g) => g.toJson()).toList(),
+  };
+
+  TopicGroups copy() => TopicGroups(groups.map((g) => g.copy()).toList());
+
+  // ---------------------------------------------------------------- Mutations
+
+  TopicGroup _require(String id) {
+    final g = byId(id);
+    if (g == null) throw TopicGroupsError('Unknown group: $id.');
+    return g;
+  }
+
+  /// Add a user group (`g-<8 hex>`) and return its id.
+  String addGroup(String name, {Random? random}) {
+    if (groups.length >= maxTopicGroups) {
+      throw TopicGroupsError('At most $maxTopicGroups groups are possible.');
+    }
+    final clean = cleanGroupName(name);
+    if (clean.isEmpty) throw TopicGroupsError('The group needs a name.');
+    final rnd = random ?? Random.secure();
+    String id;
+    do {
+      id = 'g-${List.generate(4, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+    } while (byId(id) != null);
+    groups.add(TopicGroup(id: id, name: clean));
+    return id;
+  }
+
+  void rename(String id, String name) {
+    final g = _require(id);
+    final clean = cleanGroupName(name);
+    if (clean.isEmpty && !g.isDefaultId) {
+      throw TopicGroupsError('The group needs a name.');
+    }
+    g.name = clean;
+  }
+
+  void setColor(String id, String color) {
+    final g = _require(id);
+    if (color.isNotEmpty && !_colorRe.hasMatch(color)) {
+      throw TopicGroupsError('Colours look like #rrggbb.');
+    }
+    g.color = color.toLowerCase();
+  }
+
+  void setIcon(String id, String icon) {
+    final g = _require(id);
+    if (icon.isNotEmpty && !topicGroupIcons.contains(icon)) {
+      throw TopicGroupsError('Unknown symbol: $icon.');
+    }
+    g.icon = icon;
+  }
+
+  /// Move a group by [delta] places (clamped).
+  void move(String id, int delta) {
+    final g = _require(id);
+    final from = groups.indexOf(g);
+    final to = (from + delta).clamp(0, groups.length - 1);
+    if (to == from) return;
+    groups
+      ..removeAt(from)
+      ..insert(to, g);
+  }
+
+  /// Delete a group; its pinned topics become uncategorised.
+  void delete(String id) {
+    final g = _require(id);
+    groups.remove(g);
+  }
+
+  /// Pin a topic to [groupId], or unpin it when [groupId] is `null` or
+  /// [uncategorisedGroupId].
+  void pinTopic(Object? topic, String? groupId) {
+    final key = topicKey(topic);
+    for (final g in groups) {
+      g.topics.remove(key);
+    }
+    if (groupId == null || groupId == uncategorisedGroupId) return;
+    final g = _require(groupId);
+    if (g.topics.length >= maxGroupTopics) {
+      throw TopicGroupsError('A group can hold at most $maxGroupTopics topics.');
+    }
+    g.topics.add(key);
+  }
+
+  void addRule(String id, String field, String match, String text) {
+    final g = _require(id);
+    if (g.rules.length >= maxGroupRules) {
+      throw TopicGroupsError('A group can have at most $maxGroupRules rules.');
+    }
+    final problem = validateRule(field, match, text);
+    if (problem != null) throw TopicGroupsError(problem);
+    g.rules.add(GroupRule.tryCreate(field, match, text)!);
+  }
+
+  void editRule(String id, int index, String field, String match, String text) {
+    final g = _require(id);
+    if (index < 0 || index >= g.rules.length) {
+      throw TopicGroupsError('Unknown rule.');
+    }
+    final problem = validateRule(field, match, text);
+    if (problem != null) throw TopicGroupsError(problem);
+    g.rules[index] = GroupRule.tryCreate(field, match, text)!;
+  }
+
+  void removeRule(String id, int index) {
+    final g = _require(id);
+    if (index < 0 || index >= g.rules.length) {
+      throw TopicGroupsError('Unknown rule.');
+    }
+    g.rules.removeAt(index);
+  }
+}
+
+/// Bounded cached assignment used by the `aim_group()` SQLite function.
+final class TopicGroupResolver {
+  TopicGroupResolver({this.capacity = 2048});
+
+  final int capacity;
+  TopicGroups _groups = TopicGroups.defaults();
+  String _signature = '';
+  final LinkedHashMap<String, String> _cache = LinkedHashMap<String, String>();
+
+  TopicGroups get groups => _groups;
+
+  /// Replace the active groups (clears the cache only when they changed).
+  void update(TopicGroups groups) {
+    final sig = groups.toJson().toString();
+    _groups = groups;
+    if (sig != _signature) {
+      _signature = sig;
+      _cache.clear();
+    }
+  }
+
+  String assign(Object? topic, Object? title, Object? agent) {
+    final cacheKey = '${topic ?? ''}\u0000${title ?? ''}\u0000${agent ?? ''}';
+    final hit = _cache.remove(cacheKey);
+    if (hit != null) {
+      _cache[cacheKey] = hit;
+      return hit;
+    }
+    final id = _groups.groupOf(topic: topic, title: title, agent: agent);
+    if (_cache.length >= capacity) _cache.remove(_cache.keys.first);
+    _cache[cacheKey] = id;
+    return id;
+  }
+}

@@ -21,6 +21,7 @@ import 'package:path/path.dart' as p;
 import 'agents.dart';
 import 'paths.dart';
 import 'sanitize.dart';
+import 'topic_groups.dart';
 import 'topics.dart';
 
 const int configMaxBytes = 64 * 1024;
@@ -478,3 +479,65 @@ List<String> writeMutedTopic(
   );
   return result;
 }
+
+/// Cleaned topic groups from `config.json["topic_groups"]` (defaults when the key
+/// is absent, invalid, or the config is unusable).
+TopicGroups readTopicGroups({
+  Map<String, Object?>? config,
+  bool readDisk = true,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final cfg = config ??
+      (readDisk
+          ? readConfig(
+              configPath: configPath,
+              environment: environment,
+              expectedUid: expectedUid,
+            )
+          : null);
+  return TopicGroups.fromConfig(cfg);
+}
+
+/// Change the topic groups under the same atomic write as the other keys
+/// (unknown keys kept). [change] mutates a cleaned copy; the result is written
+/// back as `topic_groups` and returned.
+///
+/// Throws [SettingsError] when the change is invalid or the file cannot be written.
+TopicGroups updateTopicGroups(
+  void Function(TopicGroups groups) change, {
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  late TopicGroups result;
+  writeConfig(
+    (data) {
+      final current = TopicGroups.fromConfig(data).copy();
+      try {
+        change(current);
+      } on TopicGroupsError catch (e) {
+        throw SettingsError(e.message);
+      }
+      data['topic_groups'] = current.toJson();
+      result = current;
+    },
+    configPath: configPath,
+    environment: environment,
+    expectedUid: expectedUid,
+  );
+  return result;
+}
+
+/// "Reset to default grouping": remove the `topic_groups` key (other keys kept).
+String resetTopicGroups({
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) => writeConfig(
+  (data) => data.remove('topic_groups'),
+  configPath: configPath,
+  environment: environment,
+  expectedUid: expectedUid,
+);
