@@ -111,6 +111,9 @@ class AppState extends ChangeNotifier {
   bool groupError = false;
   String? editingGroupId;
 
+  /// Index of the rule being edited in the open group editor (`null` = adding).
+  int? editingRuleIndex;
+
   // History page state
   int historyDays = 30;
   String? historyTopic;
@@ -323,6 +326,23 @@ class AppState extends ChangeNotifier {
       return true;
     }
     if (settingsOpen) {
+      // §8.15: Esc first cancels an open confirmation or editor of the topic
+      // groups, then leaves Settings.
+      if (confirmDeleteGroupId != null) {
+        confirmDeleteGroupId = null;
+        notifyListeners();
+        return true;
+      }
+      if (editingRuleIndex != null) {
+        editingRuleIndex = null;
+        notifyListeners();
+        return true;
+      }
+      if (editingGroupId != null) {
+        editingGroupId = null;
+        notifyListeners();
+        return true;
+      }
       settingsOpen = false;
       clearConfirmPrompts();
       notifyListeners();
@@ -400,6 +420,10 @@ class AppState extends ChangeNotifier {
     parts.add('${cst.modified.microsecondsSinceEpoch}:${cst.size}');
     return parts.join('|');
   }
+
+  /// Run one poll tick now (tests): reloads when the files changed.
+  @visibleForTesting
+  void pollNow() => _onPollTick();
 
   void _onClockTick() {
     if (!_windowVisible || liveWorks.isEmpty) return;
@@ -480,6 +504,11 @@ class AppState extends ChangeNotifier {
     if (editingGroupId != null && topicGroups.byId(editingGroupId!) == null) {
       editingGroupId = null;
     }
+    final editing = editingGroupId == null ? null : topicGroups.byId(editingGroupId!);
+    if (editingRuleIndex != null &&
+        (editing == null || editingRuleIndex! >= editing.rules.length)) {
+      editingRuleIndex = null;
+    }
     if (confirmDeleteGroupId != null &&
         topicGroups.byId(confirmDeleteGroupId!) == null) {
       confirmDeleteGroupId = null;
@@ -543,8 +572,9 @@ class AppState extends ChangeNotifier {
         agent: historyAgent,
         group: historyGroup,
       );
+      // §8.14: Sort now lists the uncategorised topics of all time.
       final uncat = s.report(
-        days: historyDays,
+        days: null,
         groupBy: 'topic',
         group: uncategorisedGroupId,
       );
@@ -971,9 +1001,13 @@ class AppState extends ChangeNotifier {
     final s = _store;
     if (s == null) return;
     try {
+      // §8.12: Markdown follows the view's filters, like CSV.
       final path = exportReport(
         s,
         days: historyDays,
+        topic: historyTopic,
+        agent: historyAgent,
+        group: historyGroup,
         groupLabel: (id, _) => groupName(id),
         targetDir: targetDir,
         environment: _environment,
@@ -1053,6 +1087,7 @@ class AppState extends ChangeNotifier {
   void toggleGroupEditor(String id) {
     clearConfirmPrompts();
     editingGroupId = editingGroupId == id ? null : id;
+    editingRuleIndex = null;
     notifyListeners();
   }
 
@@ -1125,12 +1160,12 @@ class AppState extends ChangeNotifier {
           ? i18n.tr('settingsSaved')
           : i18n.tr('pinnedMsg', [topic, groupName(target)]),
     );
-    if (ok) {
-      topicError = false;
-      topicMessage = groupMessage;
-      historyMessage = groupMessage;
-      notifyListeners();
-    }
+    // Show the outcome where the user acted (History, Settings › Topics),
+    // errors too (round 2, finding b).
+    topicError = !ok;
+    topicMessage = groupMessage;
+    historyMessage = groupMessage;
+    notifyListeners();
   }
 
   /// Message shown on the History page after "Put into group…" / Sort now.
@@ -1140,7 +1175,7 @@ class AppState extends ChangeNotifier {
   String? saveRule(String id, String field, String match, String text, {int? index}) {
     final problem = validateRule(field, match, text);
     if (problem != null) {
-      return match == 'regex' && cleanRuleText(text) != null
+      return match == 'regex' && cleanRuleText(text, match: match) != null
           ? i18n.tr('ruleInvalidRegex')
           : i18n.tr('ruleTextLength');
     }
@@ -1151,11 +1186,39 @@ class AppState extends ChangeNotifier {
         g.editRule(id, index, field, match, text);
       }
     });
+    if (ok && index != null && editingRuleIndex == index) {
+      editingRuleIndex = null;
+      notifyListeners();
+    }
     return ok ? null : groupMessage;
   }
 
-  void removeRule(String id, int index) =>
-      _updateGroups((g) => g.removeRule(id, index));
+  void removeRule(String id, int index) {
+    // Never leave the editor pointing at a removed or shifted rule (finding a).
+    // Adjusted before the write, because the reload after it re-checks the index.
+    final before = editingRuleIndex;
+    if (editingGroupId == id && before != null) {
+      editingRuleIndex = before == index ? null : (before > index ? before - 1 : before);
+    }
+    if (!_updateGroups((g) => g.removeRule(id, index))) {
+      editingRuleIndex = before;
+      notifyListeners();
+    }
+  }
+
+  /// Start editing rule [index] of group [id] in its editor.
+  void startRuleEdit(String id, int index) {
+    editingGroupId = id;
+    editingRuleIndex = index;
+    notifyListeners();
+  }
+
+  /// Leave rule edit mode (Cancel button or Esc).
+  void cancelRuleEdit() {
+    if (editingRuleIndex == null) return;
+    editingRuleIndex = null;
+    notifyListeners();
+  }
 
   /// "Reset to default grouping": removes `topic_groups` from config.json
   /// (other keys kept) and regroups History/Stats at once. Returns success.

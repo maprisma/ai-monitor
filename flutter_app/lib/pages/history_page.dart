@@ -427,12 +427,20 @@ class _SortList extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      DropdownButtonHideUnderline(
+                      // Bounded, so a 40-character group name cannot push the
+                      // row past a narrow window (round 2, finding c).
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 170),
+                        child: DropdownButtonHideUnderline(
                         child: DropdownButton<String?>(
                           key: ValueKey('sort-pick-${row['topic_key']}'),
-                          hint: Text(i18n.tr('groupPicker')),
+                          hint: Text(
+                            i18n.tr('groupPicker'),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           value: null,
                           isDense: true,
+                          isExpanded: true,
                           items: groupMenuItems(state, withUncategorised: false),
                           onChanged: (id) {
                             if (id != null) {
@@ -440,6 +448,7 @@ class _SortList extends StatelessWidget {
                             }
                           },
                         ),
+                      ),
                       ),
                     ],
                   ),

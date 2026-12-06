@@ -128,7 +128,7 @@ void main() {
     expect(find.text('This pattern is not valid.'), findsOneWidget);
     expect(state.topicGroups.byId(added.id)!.rules, isEmpty);
 
-    await tester.enterText(ruleText, r'^ze(bra)?\b');
+    await tester.enterText(ruleText, r'^ze(bra)?$');
     await tapKey(tester, 'rule-save-${added.id}');
     expect(find.byKey(ValueKey('rule-error-${added.id}')), findsNothing);
     expect(state.topicGroups.byId(added.id)!.rules.single.match, 'regex');

@@ -52,10 +52,24 @@ class TopicGroupsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final i18n = state.i18n;
     final groups = state.topicGroups.groups;
+    // §8.3: groups from a newer version are used but only Reset may change them.
+    final newer = state.topicGroups.newerVersion;
+    final locked = disabled || newer;
     return SettingsSection(
       title: i18n.tr('topicGroupsTitle'),
       note: state.groupMessage ?? i18n.tr('topicGroupsHint'),
       children: [
+        if (newer)
+          Padding(
+            key: const ValueKey('groups-newer-version'),
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+            child: Text(
+              i18n.tr('groupsNewerVersion'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
         for (var i = 0; i < groups.length; i++)
           _GroupItem(
             key: ValueKey('group-item-${groups[i].id}'),
@@ -63,13 +77,13 @@ class TopicGroupsSection extends StatelessWidget {
             group: groups[i],
             first: i == 0,
             last: i == groups.length - 1,
-            disabled: disabled,
+            disabled: locked,
           ),
         SettingsItem(
           leading: GroupDot(color: Color(state.groupColorValue(uncategorisedGroupId))),
           title: i18n.tr('groupUncategorised'),
         ),
-        _AddGroupRow(state: state, disabled: disabled),
+        _AddGroupRow(state: state, disabled: locked),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
           child: Column(
@@ -249,11 +263,52 @@ class _GroupEditorState extends State<_GroupEditor> {
   final _ruleText = TextEditingController();
   String _field = 'topic';
   String _match = 'contains';
-  int? _editIndex;
   String? _ruleError;
+  int? _seenIndex;
+
+  /// The rule being edited lives in [AppState] so Esc, removing a rule and a
+  /// reload from disk can end or shift it (round 2, finding a / §8.15).
+  int? get _editIndex => widget.state.editingGroupId == widget.group.id
+      ? widget.state.editingRuleIndex
+      : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _seenIndex = _editIndex;
+    widget.state.addListener(_onState);
+  }
+
+  void _onState() {
+    final idx = _editIndex;
+    if (idx == _seenIndex) return;
+    final ended = idx == null;
+    _seenIndex = idx;
+    if (ended && mounted) {
+      // Edit mode ended (Cancel, Esc, rule removed): back to an empty "add" row.
+      setState(() {
+        _ruleText.clear();
+        _field = 'topic';
+        _match = 'contains';
+        _ruleError = null;
+      });
+    }
+  }
+
+  void _startEdit(GroupRule rule, int index) {
+    setState(() {
+      _field = rule.field;
+      _match = rule.match;
+      _ruleText.text = rule.text;
+      _ruleError = null;
+    });
+    _seenIndex = index;
+    widget.state.startRuleEdit(widget.group.id, index);
+  }
 
   @override
   void dispose() {
+    widget.state.removeListener(_onState);
     _name.dispose();
     _ruleText.dispose();
     super.dispose();
@@ -281,10 +336,7 @@ class _GroupEditorState extends State<_GroupEditor> {
     );
     setState(() {
       _ruleError = err;
-      if (err == null) {
-        _ruleText.clear();
-        _editIndex = null;
-      }
+      if (err == null) _ruleText.clear();
     });
   }
 
@@ -447,15 +499,7 @@ class _GroupEditorState extends State<_GroupEditor> {
                     key: ValueKey('rule-edit-$id-$i'),
                     tooltip: i18n.tr('ruleEdit'),
                     icon: const Icon(Icons.edit_outlined, size: 16),
-                    onPressed: widget.disabled
-                        ? null
-                        : () => setState(() {
-                            _editIndex = i;
-                            _field = g.rules[i].field;
-                            _match = g.rules[i].match;
-                            _ruleText.text = g.rules[i].text;
-                            _ruleError = null;
-                          }),
+                    onPressed: widget.disabled ? null : () => _startEdit(g.rules[i], i),
                   ),
                   IconButton(
                     key: ValueKey('rule-remove-$id-$i'),
@@ -479,7 +523,9 @@ class _GroupEditorState extends State<_GroupEditor> {
                   for (final f in ruleFields)
                     DropdownMenuItem(value: f, child: Text(_fieldLabel(f))),
                 ],
-                onChanged: (v) => setState(() => _field = v ?? 'topic'),
+                onChanged: widget.disabled
+                    ? null
+                    : (v) => setState(() => _field = v ?? 'topic'),
               ),
               DropdownButton<String>(
                 key: ValueKey('rule-match-$id'),
@@ -489,7 +535,9 @@ class _GroupEditorState extends State<_GroupEditor> {
                   for (final m in ruleMatches)
                     DropdownMenuItem(value: m, child: Text(_matchLabel(m))),
                 ],
-                onChanged: (v) => setState(() => _match = v ?? 'contains'),
+                onChanged: widget.disabled
+                    ? null
+                    : (v) => setState(() => _match = v ?? 'contains'),
               ),
               SizedBox(
                 width: 180,
@@ -512,6 +560,12 @@ class _GroupEditorState extends State<_GroupEditor> {
                 onPressed: widget.disabled ? null : _saveRule,
                 child: Text(i18n.tr(_editIndex == null ? 'ruleAdd' : 'ruleSave')),
               ),
+              if (_editIndex != null)
+                TextButton(
+                  key: ValueKey('rule-cancel-$id'),
+                  onPressed: state.cancelRuleEdit,
+                  child: Text(i18n.tr('cancel')),
+                ),
             ],
           ),
           if (_ruleError != null) ...[

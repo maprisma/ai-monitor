@@ -787,8 +787,9 @@ class _WeeklyGroupsCard extends StatelessWidget {
                                       child: Column(
                                         children: [
                                           for (final id in (((w['by_group'] as Map?) ?? const {})
-                                                  .keys
-                                                  .map((k) => k.toString())
+                                                  .entries
+                                                  .where((e) => ((e.value as num?) ?? 0) > 0)
+                                                  .map((e) => e.key.toString())
                                                   .toList()
                                                 ..sort((a, b) => order
                                                     .indexOf(b)
@@ -807,12 +808,19 @@ class _WeeklyGroupsCard extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(height: 4),
-                              Text(
-                                (w['week'] ?? '').toString().split('-').last,
-                                maxLines: 1,
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                  fontSize: 10,
-                                  color: scheme.onSurfaceVariant,
+                              // Shrinks instead of being cut when 12 weeks share a
+                              // narrow card (round 2, finding c).
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  (w['week'] ?? '').toString().split('-').last,
+                                  key: ValueKey('stats-week-label-${w['week']}'),
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    fontSize: 10,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                             ],

@@ -1,0 +1,264 @@
+// Task 07 round 2: UI fixes after cross-review (findings a–c, §8.3, §8.12, §8.14, §8.15).
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_ai_monitor/app.dart';
+import 'package:maprisma_ai_monitor/app_state.dart';
+import 'package:maprisma_ai_monitor/i18n.dart';
+import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+
+void main() {
+  late Directory tempHome;
+  late Map<String, String> env;
+  late String dataDir;
+
+  setUp(() {
+    tempHome = createPrivateTempDirectory(prefix: 'aim-groups-r2-ui-');
+    env = {
+      'HOME': tempHome.path,
+      'XDG_CONFIG_HOME': p.join(tempHome.path, '.config'),
+      'XDG_DATA_HOME': p.join(tempHome.path, '.local', 'share'),
+      'PATH': p.join(tempHome.path, 'bin'),
+    };
+    dataDir = defaultDataDir(environment: env);
+  });
+
+  tearDown(() {
+    if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+  });
+
+  void seed() {
+    final s = openStore(dataDir: dataDir, environment: env);
+    s.log('Fix the site', 'Done.', topic: 'Website', agent: 'Claude Code', durationMinutes: 30);
+    s.log('Inbox zero', 'Done.', topic: 'Email', agent: 'Antigravity', durationMinutes: 20);
+    s.log('Odd one', 'Done.', topic: 'Zebra', agent: 'Claude Code', durationMinutes: 7);
+    s.close();
+  }
+
+  AppState makeState() => AppState(
+    dataDir: dataDir,
+    home: tempHome.path,
+    environment: env,
+    serverCommandOverride: [p.join(tempHome.path, 'bin', appMcpBinaryName)],
+    enableTimers: false,
+    persistUiPrefs: false,
+    i18n: AiMonitorI18n(languageSetting: 'en'),
+  )..init();
+
+  Future<void> pumpApp(
+    WidgetTester tester,
+    AppState state, {
+    Size size = const Size(960, 900),
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      AiMonitorApp(
+        state: state,
+        followWindowStyle: false,
+        followDesktopLook: false,
+        enableWindowKeepers: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapKey(WidgetTester tester, String key) async {
+    final f = find.byKey(ValueKey(key));
+    await tester.ensureVisible(f);
+    await tester.pumpAndSettle();
+    await tester.tap(f);
+    await tester.pumpAndSettle();
+  }
+
+  String ruleText(WidgetTester tester, String id) =>
+      tester.widget<TextField>(find.byKey(ValueKey('rule-text-$id'))).controller!.text;
+
+  testWidgets('finding a: edit then remove a rule leaves no stale editor; Cancel', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    updateTopicGroups(
+      (g) {
+        g.addRule('mail', 'title', 'contains', 'first');
+        g.addRule('mail', 'title', 'contains', 'second');
+      },
+      environment: env,
+    );
+    state.pollNow();
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    final n = state.topicGroups.byId('mail')!.rules.length;
+    final last = n - 1;
+
+    // Edit the last rule, then remove it: the editor goes back to "Add".
+    await tapKey(tester, 'rule-edit-mail-$last');
+    expect(ruleText(tester, 'mail'), 'second');
+    expect(find.byKey(const ValueKey('rule-cancel-mail')), findsOneWidget);
+    await tapKey(tester, 'rule-remove-mail-$last');
+    expect(state.editingRuleIndex, isNull);
+    expect(ruleText(tester, 'mail'), isEmpty);
+    expect(find.byKey(const ValueKey('rule-cancel-mail')), findsNothing);
+    await tester.enterText(find.byKey(const ValueKey('rule-text-mail')), 'third');
+    await tapKey(tester, 'rule-save-mail');
+    // Added as a new rule, not written over an old index.
+    expect(state.topicGroups.byId('mail')!.rules.map((r) => r.text), contains('first'));
+    expect(state.topicGroups.byId('mail')!.rules.last.text, 'third');
+    expect(state.topicGroups.byId('mail')!.rules.length, n);
+
+    // Editing a later rule while an earlier one is removed shifts the index.
+    await tapKey(tester, 'rule-edit-mail-${n - 1}');
+    await tapKey(tester, 'rule-remove-mail-0');
+    expect(state.editingRuleIndex, n - 2);
+    expect(ruleText(tester, 'mail'), 'third');
+
+    // Cancel leaves edit mode without saving.
+    await tester.enterText(find.byKey(const ValueKey('rule-text-mail')), 'changed');
+    await tapKey(tester, 'rule-cancel-mail');
+    expect(state.editingRuleIndex, isNull);
+    expect(ruleText(tester, 'mail'), isEmpty);
+    expect(state.topicGroups.byId('mail')!.rules.last.text, 'third');
+  });
+
+  testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'rule-edit-mail-0');
+    await tapKey(tester, 'group-delete-mail');
+    expect(state.confirmDeleteGroupId, 'mail');
+
+    Future<void> esc() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
+
+    await esc();
+    expect(state.confirmDeleteGroupId, isNull);
+    expect(state.settingsOpen, isTrue);
+    expect(state.editingRuleIndex, 0);
+    await esc();
+    expect(state.editingRuleIndex, isNull);
+    expect(state.editingGroupId, 'mail');
+    await esc();
+    expect(state.editingGroupId, isNull);
+    expect(state.settingsOpen, isTrue);
+    await esc();
+    expect(state.settingsOpen, isFalse);
+    expect(state.topicGroups.knows('mail'), isTrue);
+  });
+
+  testWidgets('§8.15: a topic_groups change by the other app regroups the view', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.setTab(MonitorTab.history);
+    await tester.pumpAndSettle();
+    String groupOfZebra() => state.historyDaysData
+        .expand((d) => (d['works'] as List).cast<Map<String, Object?>>())
+        .firstWhere((w) => w['topic'] == 'Zebra')['group']
+        .toString();
+    expect(groupOfZebra(), uncategorisedGroupId);
+
+    // Written by the Omarchy plugin: same file, our window is not involved.
+    writeConfig(
+      (d) => d['topic_groups'] = {
+        'version': 1,
+        'groups': [
+          {'id': 'mail', 'name': '', 'color': '', 'icon': '', 'topics': ['zebra'], 'rules': []},
+        ],
+      },
+      environment: env,
+    );
+    state.pollNow();
+    await tester.pumpAndSettle();
+    expect(state.topicGroups.ids, ['mail']);
+    expect(groupOfZebra(), 'mail');
+  });
+
+  testWidgets('finding b + §8.3: pin errors are shown; newer version is read-only', (tester) async {
+    seed();
+    writeConfig(
+      (d) => d['topic_groups'] = {
+        'version': 2,
+        'groups': [
+          {'id': 'mail', 'name': '', 'color': '', 'icon': '', 'topics': [], 'rules': []},
+        ],
+      },
+      environment: env,
+    );
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.setTab(MonitorTab.history);
+    await tester.pumpAndSettle();
+
+    state.pinTopicToGroup('Zebra', 'mail');
+    await tester.pumpAndSettle();
+    expect(state.topicError, isTrue);
+    expect(state.historyMessage, contains('newer version'));
+    expect(state.topicMessage, contains('newer version'));
+    expect(find.textContaining('newer version'), findsWidgets);
+
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('groups-newer-version')), findsOneWidget);
+    final field = tester.widget<DropdownButton<String>>(find.byKey(const ValueKey('rule-field-mail')));
+    expect(field.onChanged, isNull);
+    final add = tester.widget<FilledButton>(find.byKey(const ValueKey('group-add-btn')));
+    expect(add.onPressed, isNull);
+    final reset = tester.widget<OutlinedButton>(find.byKey(const ValueKey('settings-groups-reset')));
+    expect(reset.onPressed, isNotNull);
+  });
+
+  testWidgets('finding c: Sort now fits a 420 px window with a 40-character group', (tester) async {
+    seed();
+    updateTopicGroups((g) => g.rename('mail', 'M' * groupNameMax), environment: env);
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state, size: const Size(420, 900));
+    state.setTab(MonitorTab.history);
+    await tester.pumpAndSettle();
+    state.openSort();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('history-sort-list')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('§8.14 + §8.12: Sort now is all time; Markdown save follows filters', (tester) async {
+    final s = openStore(dataDir: dataDir, environment: env);
+    final old = DateTime.now().toUtc().subtract(const Duration(days: 200)).toIso8601String();
+    s.log('Ancient', 'Done.', topic: 'Old thing', agent: 'Claude Code', startedAt: old, durationMinutes: 5);
+    s.log('Fix the site', 'Done.', topic: 'Website', agent: 'Claude Code', durationMinutes: 30);
+    s.log('Inbox zero', 'Done.', topic: 'Email', agent: 'Antigravity', durationMinutes: 20);
+    s.close();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.setTab(MonitorTab.history);
+    await tester.pumpAndSettle();
+    expect(state.uncategorisedTopics.map((r) => r['key']), contains('Old thing'));
+
+    state.setHistoryFilters(group: 'mail');
+    await tester.pumpAndSettle();
+    final out = p.join(tempHome.path, 'out');
+    state.exportHistoryMarkdown(targetDir: out);
+    final md = Directory(out).listSync().whereType<File>().single.readAsStringSync();
+    expect(md, contains('Inbox zero'));
+    expect(md, isNot(contains('Fix the site')));
+  });
+}
