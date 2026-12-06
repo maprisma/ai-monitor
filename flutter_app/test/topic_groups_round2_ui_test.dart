@@ -202,6 +202,61 @@ void main() {
     expect(find.byKey(const ValueKey('rule-cancel-mail')), findsOneWidget);
   });
 
+  testWidgets('round 4 finding B: a new group opens in add mode, not a stale edit', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'rule-edit-mail-0');
+    expect(state.editingRuleIndex, 0);
+
+    expect(state.addGroup('Taxes'), isTrue);
+    await tester.pumpAndSettle();
+    final id = state.topicGroups.groups.last.id;
+    expect(state.editingGroupId, id);
+    expect(state.editingRuleIndex, isNull);
+    expect(find.byKey(ValueKey('rule-cancel-$id')), findsNothing);
+    await tester.enterText(find.byKey(ValueKey('rule-text-$id')), 'tax');
+    await tapKey(tester, 'rule-save-$id');
+    expect(state.groupError, isFalse);
+    expect(state.topicGroups.byId(id)!.rules.single.text, 'tax');
+  });
+
+  testWidgets('§9.4: an outside change closes editors; a stale rule edit is refused', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'rule-edit-mail-0');
+
+    // The other app changes rule 0 before our save reaches the file.
+    void changeOutside(String text) => writeConfig((d) {
+      final g = TopicGroups.fromConfig(d).copy()
+        ..editRule('mail', 0, 'topic', 'contains', text);
+      d['topic_groups'] = g.toJson();
+    }, environment: env);
+    changeOutside('from omarchy');
+    final err = state.saveRule('mail', 'topic', 'contains', 'mine', index: 0);
+    expect(err, contains('changed in the meantime'));
+    expect(
+      TopicGroups.fromConfig(readConfig(environment: env)).byId('mail')!.rules.first.text,
+      'from omarchy',
+    );
+
+    // Once the poll sees the outside change, the editors close.
+    state.pollNow();
+    await tester.pumpAndSettle();
+    expect(state.editingGroupId, isNull);
+    expect(state.editingRuleIndex, isNull);
+    expect(find.byKey(const ValueKey('group-editor-mail')), findsNothing);
+  });
+
   testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
     seed();
     final state = makeState();

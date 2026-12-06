@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -113,6 +114,10 @@ class AppState extends ChangeNotifier {
 
   /// Index of the rule being edited in the open group editor (`null` = adding).
   int? editingRuleIndex;
+
+  /// The edited rule as the editor showed it; sent with the update so a rule
+  /// changed by the other app in the meantime is not overwritten (§9.4).
+  ({String field, String match, String text})? editingRuleOld;
 
   // History page state
   int historyDays = 30;
@@ -292,6 +297,7 @@ class AppState extends ChangeNotifier {
   void _closeGroupEditors() {
     editingGroupId = null;
     editingRuleIndex = null;
+    editingRuleOld = null;
   }
 
   void setTab(MonitorTab next) {
@@ -479,7 +485,11 @@ class AppState extends ChangeNotifier {
     _lastFileStamp = stamp;
 
     final prevSig = _lastSignature;
+    final prevGroups = jsonEncode(topicGroups.toJson());
     _reloadWorkData(forcePageRefresh: true);
+    // §9.4: topic_groups changed from outside (our own writes update the file
+    // stamp, so they never get here): open group/rule editors close.
+    if (jsonEncode(topicGroups.toJson()) != prevGroups) _closeGroupEditors();
     _reloadSettingsAndTopics();
     if (_lastSignature != prevSig) {
       clearConfirmPrompts();
@@ -1115,9 +1125,17 @@ class AppState extends ChangeNotifier {
       return false;
     }
     String? newId;
-    final ok = _updateGroups((g) => newId = g.addGroup(name));
+    // The new group's editor opens in "add rule" mode, never in a rule edit
+    // left over from another group (round 4, finding B).
+    final ok = _updateGroups(
+      (g) => newId = g.addGroup(name),
+      onSaved: () {
+        editingGroupId = newId;
+        editingRuleIndex = null;
+        editingRuleOld = null;
+      },
+    );
     if (ok) {
-      editingGroupId = newId;
       notifyListeners();
     }
     return ok;
@@ -1197,7 +1215,7 @@ class AppState extends ChangeNotifier {
       if (index == null) {
         g.addRule(id, field, match, text);
       } else {
-        g.editRule(id, index, field, match, text);
+        g.editRule(id, index, field, match, text, old: editingRuleOld);
       }
     });
     if (ok && index != null && editingRuleIndex == index) {
@@ -1226,6 +1244,10 @@ class AppState extends ChangeNotifier {
   void startRuleEdit(String id, int index) {
     editingGroupId = id;
     editingRuleIndex = index;
+    final rules = topicGroups.byId(id)?.rules ?? const <GroupRule>[];
+    editingRuleOld = index < rules.length
+        ? (field: rules[index].field, match: rules[index].match, text: rules[index].text)
+        : null;
     notifyListeners();
   }
 
