@@ -782,8 +782,8 @@ final class TopicGroupResolver {
       sig = jsonEncode(config['topic_groups']);
     }
     if (sig == _rawSignature) return _groups;
-    _rawSignature = sig;
     update(TopicGroups.fromConfig(config));
+    _rawSignature = sig; // after update(), which forgets the raw signature
     return _groups;
   }
 
@@ -791,6 +791,8 @@ final class TopicGroupResolver {
   void update(TopicGroups groups) {
     final sig = groups.toJson().toString();
     _groups = groups;
+    // Groups set directly no longer match any raw config content.
+    _rawSignature = null;
     if (sig != _signature) {
       _signature = sig;
       _cache.clear();

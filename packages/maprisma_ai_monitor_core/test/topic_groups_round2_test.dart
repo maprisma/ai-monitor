@@ -112,6 +112,87 @@ void main() {
     });
   });
 
+  group('round 3: version values and raw-entry caps', () {
+    final oneGroup = [
+      {'id': 'mine', 'topics': ['x'], 'rules': []},
+    ];
+    test('only a missing version, 1 or 1.0 is normal', () {
+      for (final v in [1, 1.0]) {
+        expect(TopicGroups.fromConfigValue({'version': v, 'groups': oneGroup}).newerVersion, isFalse, reason: '$v');
+      }
+      expect(TopicGroups.fromConfigValue({'groups': oneGroup}).newerVersion, isFalse);
+      for (final v in [true, null, '1', 2]) {
+        final g = TopicGroups.fromConfigValue({'version': v, 'groups': oneGroup});
+        expect(g.newerVersion, isTrue, reason: '$v');
+        expect(g.ids, ['mine'], reason: '$v');
+      }
+      // A newer version with a non-list groups value: defaults, still read-only.
+      final odd = TopicGroups.fromConfigValue({'version': 2, 'groups': 'nope'});
+      expect(odd.newerVersion, isTrue);
+      expect(odd.isDefault, isTrue);
+    });
+
+    test('writes are refused for every unknown version', () {
+      final home = createPrivateTempDirectory(prefix: 'aim-r3-ver-');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final env = _env(home);
+      for (final v in [true, null, '1', 2]) {
+        writeConfig((d) => d['topic_groups'] = {'version': v, 'groups': 'nope'}, environment: env);
+        expect(
+          () => updateTopicGroups((g) => g.pinTopic('x', 'coding'), environment: env),
+          throwsA(isA<SettingsError>()),
+          reason: '$v',
+        );
+      }
+      writeConfig((d) => d['topic_groups'] = {'version': 1.0, 'groups': oneGroup}, environment: env);
+      expect(
+        updateTopicGroups((g) => g.pinTopic('y', 'mine'), environment: env).byId('mine')!.topics,
+        ['x', 'y'],
+      );
+    });
+
+    test('invalid raw entries count toward the 32 / 20 / 500 caps', () {
+      final g = TopicGroups.fromConfigValue({
+        'version': 1,
+        'groups': [
+          'not a group',
+          {
+            'id': 'a',
+            'topics': [7, ...List.generate(500, (i) => 't$i')],
+            'rules': [
+              {'field': 'nope', 'match': 'is', 'text': 'x'},
+              for (var r = 0; r < 20; r++) {'field': 'topic', 'match': 'is', 'text': 'r$r'},
+            ],
+          },
+          for (var i = 0; i < 31; i++) {'id': 'g$i'},
+        ],
+      });
+      // Entry 0 is invalid, so only 31 valid groups fit in the first 32 entries.
+      expect(g.ids.length, 31);
+      expect(g.ids.last, 'g29');
+      expect(g.byId('a')!.topics.length, 499);
+      expect(g.byId('a')!.topics.last, 't498');
+      expect(g.byId('a')!.rules.length, 19);
+      expect(g.byId('a')!.rules.last.text, 'r18');
+    });
+
+    test('resolver: update() forgets the raw config signature', () {
+      final resolver = TopicGroupResolver();
+      final a = <String, Object?>{
+        'topic_groups': {
+          'version': 1,
+          'groups': [
+            {'id': 'a', 'topics': ['x']},
+          ],
+        },
+      };
+      resolver.updateFromConfig(a);
+      resolver.update(TopicGroups.defaults());
+      expect(resolver.updateFromConfig(a).ids, ['a']);
+      expect(resolver.assign('x', '', ''), 'a');
+    });
+  });
+
   group('config writes', () {
     late Directory home;
     late Map<String, String> env;
@@ -274,6 +355,26 @@ void main() {
       expect(csvCell(1e-7), '0');
       expect(csvCell(100.0), '100');
       expect(csvCell('a\nb'), '"a\nb"');
+    });
+
+    test('round 3: CSV oldest first; open work has empty outcome and ended_at', () {
+      final store = makeStore();
+      addTearDown(store.close);
+      clockNow -= 3600;
+      store.log('Earlier', 'S', topic: 'Website', agent: 'claude', durationMinutes: 3);
+      clockNow += 3600;
+      store.log('Later', 'S', topic: 'Website', agent: 'claude', durationMinutes: 3);
+      store.start('Still running', topic: 'Website', agent: 'claude');
+      final text = File(exportReport(store, fmt: 'csv', days: 7, environment: env)).readAsStringSync();
+      final lines = text.split('\r\n').where((l) => l.isNotEmpty).toList();
+      final titleCol = csvColumns.indexOf('title');
+      final outcomeCol = csvColumns.indexOf('outcome');
+      final endedCol = csvColumns.indexOf('ended_at');
+      final rows = lines.skip(1).map((l) => l.split(',')).toList();
+      expect(rows.map((r) => r[titleCol]), ['Earlier', 'Later', 'Still running']);
+      expect(rows.last[outcomeCol], isEmpty);
+      expect(rows.last[endedCol], isEmpty);
+      expect(rows.first[outcomeCol], 'done');
     });
 
     test('§8.16 the matcher is built once per config content', () {

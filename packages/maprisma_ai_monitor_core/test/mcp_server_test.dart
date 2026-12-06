@@ -586,5 +586,30 @@ void main() {
       final unknownResult = unknownArg['result'] as Map<String, Object?>?;
       expect(unknownArg['error'] != null || unknownResult?['isError'] == true, isTrue);
     });
+
+    test('round 3: group "" is no filter; case, unknown id and length are errors', () {
+      final server = makeServer();
+      server.startup();
+      addTearDown(server.shutdown);
+      server.store!.log('Site', 'S', topic: 'Website', agent: 'Claude Code');
+      server.store!.log('Mails', 'S', topic: 'Email', agent: 'Claude Code');
+      writeAgentsReadHistory(true, environment: env);
+
+      Map<String, Object?> call(int id, String name, Map<String, Object?> args) =>
+          server.handleMessage(
+            req(id, 'tools/call', {'name': name, 'arguments': args}),
+          )!['result'] as Map<String, Object?>;
+
+      final all = call(1, 'work_list', {'group': '', 'days': 7});
+      expect(all['isError'], isFalse);
+      expect(((all['structuredContent'] as Map)['works'] as List).length, 2);
+      final allReport = call(2, 'work_report', {'group': '', 'group_by': 'group', 'days': 7});
+      expect(allReport['isError'], isFalse);
+
+      for (final bad in ['CODING', 'g-00000000', 'a' * 33]) {
+        expect(call(3, 'work_list', {'group': bad})['isError'], isTrue, reason: bad);
+        expect(call(4, 'work_report', {'group': bad})['isError'], isTrue, reason: bad);
+      }
+    });
   });
 }
