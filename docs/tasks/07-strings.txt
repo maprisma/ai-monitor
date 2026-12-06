@@ -108,3 +108,6 @@ groupsNewerVersion = These topic groups were made by a newer version of AI Monit
 §10 (Stats "all": This period vs last), appended at the end of strings/aim/<lang>.py:
 periodVsLastWindow = This period vs last (last {0} days)   ({0} = 30; card title for the range "all")
 (periodVsLastNone is no longer used by Maprisma AI Monitor; kept in the catalog.)
+
+§11 (regex safety), appended at the end of strings/aim/<lang>.py:
+ruleTooComplex = Too complex: use at most one ?, *, + or {n,m}, and only after a single character or class.

@@ -285,6 +285,53 @@ void main() {
     expect(find.text('This period vs last'), findsOneWidget);
   });
 
+  testWidgets('§11: a too complex pattern shows its own message', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.toggleGroupEditor('mail');
+    await tester.pumpAndSettle();
+    final before = state.topicGroups.byId('mail')!.rules.length;
+    final err = state.saveRule('mail', 'title', 'regex', r'^v\d{1,3}\.\d+');
+    expect(err, 'Too complex: use at most one ?, *, + or {n,m}, and only after a single character or class.');
+    expect(state.saveRule('mail', 'title', 'regex', '('), 'This pattern is not valid.');
+    expect(state.topicGroups.byId('mail')!.rules.length, before);
+  });
+
+  testWidgets('round 5: ending a rule edit forgets the old rule; version-only outside change closes editors', (tester) async {
+    seed();
+    final state = makeState();
+    addTearDown(state.dispose);
+    await pumpApp(tester, state);
+    state.openSettings();
+    state.startRuleEdit('mail', 0);
+    expect(state.editingRuleOld, isNotNull);
+    state.cancelRuleEdit();
+    expect(state.editingRuleOld, isNull);
+    state.startRuleEdit('mail', 0);
+    state.goBack(); // Esc ends the rule edit
+    expect(state.editingRuleOld, isNull);
+
+    // Make the groups explicit first (our own write), then let the other app
+    // write the same groups with a newer version: only newerVersion changes.
+    updateTopicGroups((g) => g.setColor('mail', '#aabbcc'), environment: env);
+    state.pollNow();
+    state.startRuleEdit('mail', 0);
+    await tester.pumpAndSettle();
+    writeConfig((d) {
+      final tg = Map<String, Object?>.from(d['topic_groups'] as Map);
+      tg['version'] = 2;
+      d['topic_groups'] = tg;
+    }, environment: env);
+    state.pollNow();
+    await tester.pumpAndSettle();
+    expect(state.topicGroups.newerVersion, isTrue);
+    expect(state.editingGroupId, isNull);
+    expect(state.editingRuleIndex, isNull);
+  });
+
   testWidgets('§8.15: Esc cancels delete confirmation, rule edit, editor, then Settings', (tester) async {
     seed();
     final state = makeState();

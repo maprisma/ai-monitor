@@ -113,7 +113,14 @@ class AppState extends ChangeNotifier {
   String? editingGroupId;
 
   /// Index of the rule being edited in the open group editor (`null` = adding).
-  int? editingRuleIndex;
+  /// Ending the edit also forgets [editingRuleOld] (round 5).
+  int? get editingRuleIndex => _editingRuleIndex;
+  set editingRuleIndex(int? value) {
+    _editingRuleIndex = value;
+    if (value == null) editingRuleOld = null;
+  }
+
+  int? _editingRuleIndex;
 
   /// The edited rule as the editor showed it; sent with the update so a rule
   /// changed by the other app in the meantime is not overwritten (§9.4).
@@ -485,11 +492,16 @@ class AppState extends ChangeNotifier {
     _lastFileStamp = stamp;
 
     final prevSig = _lastSignature;
-    final prevGroups = jsonEncode(topicGroups.toJson());
+    String groupsSig() => jsonEncode([
+      topicGroups.toJson(),
+      topicGroups.newerVersion,
+      topicGroups.isDefault,
+    ]);
+    final prevGroups = groupsSig();
     _reloadWorkData(forcePageRefresh: true);
     // §9.4: topic_groups changed from outside (our own writes update the file
     // stamp, so they never get here): open group/rule editors close.
-    if (jsonEncode(topicGroups.toJson()) != prevGroups) _closeGroupEditors();
+    if (groupsSig() != prevGroups) _closeGroupEditors();
     _reloadSettingsAndTopics();
     if (_lastSignature != prevSig) {
       clearConfirmPrompts();
@@ -1207,6 +1219,7 @@ class AppState extends ChangeNotifier {
   String? saveRule(String id, String field, String match, String text, {int? index}) {
     final problem = validateRule(field, match, text);
     if (problem != null) {
+      if (problem == ruleTooComplexMessage) return i18n.tr('ruleTooComplex');
       return match == 'regex' && cleanRuleText(text, match: match) != null
           ? i18n.tr('ruleInvalidRegex')
           : i18n.tr('ruleTextLength');
