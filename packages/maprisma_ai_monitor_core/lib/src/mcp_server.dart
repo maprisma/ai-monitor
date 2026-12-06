@@ -21,7 +21,7 @@ import 'store.dart';
 
 const String mcpServerName = 'ai-monitor';
 const String mcpServerTitle = 'AI Monitor';
-const String mcpServerVersion = '0.1.1';
+const String mcpServerVersion = '0.2.0';
 
 const List<String> mcpProtocolVersions = <String>[
   '2025-06-18',
@@ -186,6 +186,10 @@ const _highlightsSpec = _FieldSpec.strList(
   '1-5 short plain-language bullets of what was achieved.',
 );
 const _daysSpec = _FieldSpec.intVal(1, 365, 'How many days back (default 7).');
+const _groupSpec = _FieldSpec.str(
+  32,
+  "Only work in this topic group (its id, e.g. 'coding', 'mail' or 'uncategorised').",
+);
 
 final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
   const _ToolSpec(
@@ -291,6 +295,7 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'days': _daysSpec,
       'topic': _topicSpec,
       'agent': _FieldSpec.str(80, 'Only work by this agent.'),
+      'group': _groupSpec,
       'status': _FieldSpec.enumVal(
         ['active', 'paused', 'done', 'all'],
         'Filter by status (default all).',
@@ -305,16 +310,17 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
     name: 'work_report',
     title: 'Work report',
     description:
-        'A readable summary of the work log with time per day, topic '
-        'or agent. Returns Markdown text plus the data as structured content.',
+        'A readable summary of the work log with time per day, topic, '
+        'agent or topic group. Returns Markdown text plus the data as structured content.',
     fields: {
       'days': _daysSpec,
       'group_by': _FieldSpec.enumVal(
-        ['day', 'topic', 'agent'],
+        ['day', 'topic', 'agent', 'group'],
         'How to group (default day).',
       ),
       'topic': _topicSpec,
       'agent': _FieldSpec.str(80, 'Only work by this agent.'),
+      'group': _groupSpec,
       'format': _FieldSpec.enumVal(
         ['markdown', 'json'],
         'Text format of the reply (default markdown).',
@@ -1186,6 +1192,7 @@ class McpServer {
           days: days,
           topic: a['topic'],
           agent: a['agent'],
+          group: a['group'],
           status: a['status'] ?? 'all',
           query: a['query'],
           limit: a['limit'] ?? 20,
@@ -1201,6 +1208,7 @@ class McpServer {
           groupBy: a['group_by'] ?? 'day',
           topic: a['topic'],
           agent: a['agent'],
+          group: a['group'],
         );
         final text = a['format'] == 'json'
             ? const JsonEncoder.withIndent('  ').convert(report)

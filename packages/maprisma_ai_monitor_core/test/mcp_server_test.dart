@@ -528,4 +528,63 @@ void main() {
       expect(saved['agent'], 'Claude Code');
     }, timeout: const Timeout(Duration(seconds: 60)));
   });
+
+  group('Task 07: topic groups in work_list / work_report', () {
+    test('group filter and group_by group, strict schema, read opt-in still required', () {
+      final server = makeServer();
+      server.startup();
+      addTearDown(server.shutdown);
+      server.store!.log('Site', 'S', topic: 'Website', agent: 'Claude Code');
+      server.store!.log('Mails', 'S', topic: 'Email', agent: 'Claude Code');
+
+      Map<String, Object?> call(int id, String name, Map<String, Object?> args) =>
+          server.handleMessage(
+            req(id, 'tools/call', {'name': name, 'arguments': args}),
+          )!['result'] as Map<String, Object?>;
+
+      // Still behind agents_read_history.
+      final refused = call(1, 'work_list', {'group': 'coding'});
+      expect(refused['isError'], isTrue);
+
+      writeAgentsReadHistory(true, environment: env);
+      final tools = ((server.handleMessage(req(2, 'tools/list'))!['result'] as Map)['tools']
+              as List)
+          .cast<Map<String, Object?>>();
+      final report = tools.firstWhere((t) => t['name'] == 'work_report');
+      final props = (report['inputSchema'] as Map)['properties'] as Map;
+      expect((props['group_by'] as Map)['enum'], contains('group'));
+      expect(props.containsKey('group'), isTrue);
+      final list = tools.firstWhere((t) => t['name'] == 'work_list');
+      expect(((list['inputSchema'] as Map)['properties'] as Map).containsKey('group'), isTrue);
+      final start = tools.firstWhere((t) => t['name'] == 'work_start');
+      expect(((start['inputSchema'] as Map)['properties'] as Map).containsKey('group'), isFalse);
+
+      final listed = call(3, 'work_list', {'group': 'mail', 'days': 7});
+      expect(listed['isError'], isFalse);
+      final works = ((listed['structuredContent'] as Map)['works'] as List)
+          .cast<Map<String, Object?>>();
+      expect(works.map((w) => w['title']), ['Mails']);
+      expect(works.single['group'], 'mail');
+
+      final grouped = call(4, 'work_report', {'group_by': 'group', 'days': 7});
+      expect(grouped['isError'], isFalse);
+      expect(((grouped['content'] as List).first as Map)['text'], contains('## By group'));
+      final rows = ((grouped['structuredContent'] as Map)['groups'] as List)
+          .cast<Map<String, Object?>>();
+      expect(rows.map((r) => r['id']).toSet(), {'coding', 'mail'});
+
+      final bad = call(5, 'work_report', {'group_by': 'week'});
+      expect(bad['isError'], isTrue);
+      final badId = call(6, 'work_list', {'group': 'Not An Id'});
+      expect(badId['isError'], isTrue);
+      final unknownArg = server.handleMessage(
+        req(7, 'tools/call', {
+          'name': 'work_start',
+          'arguments': {'title': 'x', 'group': 'coding'},
+        }),
+      )!;
+      final unknownResult = unknownArg['result'] as Map<String, Object?>?;
+      expect(unknownArg['error'] != null || unknownResult?['isError'] == true, isTrue);
+    });
+  });
 }
