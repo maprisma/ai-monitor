@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Generate packages/maprisma_ai_monitor_core/lib/src/unicode_casefold.dart.
+
+The table holds every code point whose Python ``str.casefold()`` differs from
+the code point itself, so the Dart ``unicodeCasefold()`` never depends on the
+Dart SDK's own (older) lowercase tables and ``topicKey()`` stays identical to
+the Omarchy plugin's ``store.topic_key()`` (task 07 §8.10).
+
+Usage:
+    tools/gen-casefold
+"""
+from __future__ import annotations
+
+import sys
+import unicodedata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "packages" / "maprisma_ai_monitor_core" / "lib" / "src" / "unicode_casefold.dart"
+
+
+def esc(text: str) -> str:
+    return "".join(f"\\u{{{ord(c):x}}}" for c in text)
+
+
+def main() -> None:
+    rows = []
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        ch = chr(cp)
+        folded = ch.casefold()
+        if folded != ch:
+            rows.append(f"  0x{cp:04X}: '{esc(folded)}',")
+    lines = [
+        "// GENERATED CODE — DO NOT EDIT BY HAND. Built by tools/gen-casefold",
+        f"// from Python {sys.version.split()[0]} (Unicode {unicodedata.unidata_version}).",
+        "",
+        "/// Full Unicode casefolding matching Python's `str.casefold()`.",
+        "///",
+        "/// A complete table (every code point whose casefold differs from itself), so",
+        "/// the result never depends on the Dart SDK's own lowercase tables and",
+        "/// `topicKey()` matches the Omarchy plugin's `store.topic_key()` exactly.",
+        "library;",
+        "",
+        "const Map<int, String> _casefold = {",
+        *rows,
+        "};",
+        "",
+        "/// Unicode version of the table (from Python's `unicodedata`).",
+        f"const String casefoldUnicodeVersion = '{unicodedata.unidata_version}';",
+        "",
+        "/// Full Unicode casefold equivalent to Python's `str.casefold()`.",
+        "String unicodeCasefold(String input) {",
+        "  if (input.isEmpty) return '';",
+        "  final buf = StringBuffer();",
+        "  for (final rune in input.runes) {",
+        "    final mapped = _casefold[rune];",
+        "    if (mapped != null) {",
+        "      buf.write(mapped);",
+        "    } else {",
+        "      buf.writeCharCode(rune);",
+        "    }",
+        "  }",
+        "  return buf.toString();",
+        "}",
+        "",
+    ]
+    OUT.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Wrote {OUT} ({len(rows)} entries)")
+
+
+if __name__ == "__main__":
+    main()
