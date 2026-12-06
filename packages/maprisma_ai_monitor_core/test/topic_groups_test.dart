@@ -48,14 +48,6 @@ void main() {
         }
 
         for (final item in (c['items'] as List).cast<Map<String, Object?>>()) {
-          // Known fixture conflict (reported in round 2): this case still uses
-          // `^(gimp|krita)\b`, which §8.6 refuses (`\b` is not in the shared
-          // subset), so the rule is dropped and the item stays uncategorised.
-          if (c['name'] == 'rule fields and match kinds; invalid entries dropped' &&
-              item['topic'] == 'Krita brushes') {
-            expect(groups.byId('b')!.rules, isEmpty);
-            continue;
-          }
           expect(
             groups.groupOf(
               topic: item['topic'],
