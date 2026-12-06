@@ -213,8 +213,9 @@ bool isSharedRegexSubset(String pattern) => regexSubsetProblem(pattern) == null;
 /// quantifiers `? * + {n} {n,} {n,m}` (1–3 digits, ≤ 100, n ≤ m, optionally lazy).
 /// Safety (§11): a quantifier only after a single atom (literal, escape, class,
 /// `.`), and at most one variable quantifier (`?`, `*`, `+`, `{n,}`, `{n,m}` with
-/// n < m) in the whole pattern; fixed `{n}` does not count. This bounds matching
-/// to about n² steps on the 200-character subject.
+/// n < m) in the whole pattern; fixed `{n}` does not count; at most one group
+/// that contains `|` (§11.5); all brace numbers together ≤ 100 (§11.6). This
+/// bounds matching to about n² steps on the 200-character subject.
 RegexProblem? regexSubsetProblem(String pattern) {
   if (pattern.isEmpty || _ruleControlRe.hasMatch(pattern)) return RegexProblem.syntax;
   if (pattern.runes.length > ruleTextMax) return RegexProblem.syntax;
@@ -232,6 +233,13 @@ final class _RegexSubsetParser {
   int i = 0;
   int depth = 0;
   int variable = 0;
+
+  /// Per open group: whether a `|` was seen directly inside it (§11.5).
+  final List<bool> _groupBar = <bool>[];
+  int barGroups = 0;
+
+  /// Sum of all brace numbers (`{n}` counts n, `{n,m}` m, `{n,}` n) (§11.6).
+  int braceTotal = 0;
   RegexProblem problem = RegexProblem.syntax;
 
   bool get _end => i >= r.length;
@@ -257,15 +265,18 @@ final class _RegexSubsetParser {
           }
         }
         depth++;
+        _groupBar.add(false);
         atom = false;
       } else if (c == ')') {
         if (depth == 0) return false;
         depth--;
+        if (_groupBar.removeLast() && ++barGroups > 1) return _complex();
         i++;
         // A quantifier after a group is refused (§11.1).
         if (!_end && '*+?{'.contains(_c)) return _complex();
         continue;
       } else if (c == '|') {
+        if (_groupBar.isNotEmpty) _groupBar[_groupBar.length - 1] = true;
         i++;
         atom = false;
       } else if (c == '[') {
@@ -290,6 +301,7 @@ final class _RegexSubsetParser {
       if (q == _Quant.none) continue;
       if (!atom) return c == '|' || c == '^' || c == r'$' ? false : _complex();
       if (q == _Quant.variable && ++variable > 1) return _complex();
+      if (braceTotal > regexRepeatMax) return _complex(); // §11.6
     }
     return depth == 0;
   }
@@ -305,18 +317,21 @@ final class _RegexSubsetParser {
       i++;
       final n = _number();
       if (n == null) return null;
+      var count = n;
       if (!_end && _c == ',') {
         i++;
         if (!_end && _c != '}') {
           final m = _number();
           if (m == null || m < n) return null;
           if (m == n) kind = _Quant.fixed;
+          count = m;
         }
       } else {
         kind = _Quant.fixed;
       }
       if (_end || _c != '}') return null;
       i++;
+      braceTotal += count;
     } else {
       return _Quant.none;
     }

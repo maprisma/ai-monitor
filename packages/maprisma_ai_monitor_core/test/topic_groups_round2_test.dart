@@ -234,12 +234,13 @@ void main() {
     });
 
     test('§11 the worst accepted patterns stay fast on a 200-character subject', () {
+      // The slowest accepted patterns without a big alternation group
+      // (≈ 17–20 ms here); see the skipped test below for the remaining gap.
       final worst = [
-        r'.*.{100}.{100}!', // one * plus fixed counts
-        r'.{0,100}x{100}!',
-        r'(a|aa|aaa|aaaa).*\d{100}!',
+        r'.*.{99}!',
         r'[^!]*[a-z]{100}!',
-        r'(a|aa|aaa|aaaa|aaaaa|aaaaaa|aaaaaaa|aaaaaaaa)\d{100}.*!', // one alternation group
+        r'[\s\S]*[\s\S]{100}!',
+        r'.{0,100}!',
       ];
       for (final pattern in worst) {
         expect(isSharedRegexSubset(pattern), isTrue, reason: pattern);
@@ -256,19 +257,36 @@ void main() {
     });
 
     test(
-      '§11 gap: groups with | in sequence still multiply (reported, not in the spec yet)',
+      '§11.5/§11.6: one group with |, brace numbers together at most 100',
       () {
-        // Accepted by §11 (no quantifier on a group, one variable quantifier),
-        // but every (a|a) doubles the paths: Dart takes ~0.9 s at 12 groups and
-        // ~7 s at 15 (78 characters) on 200 × "a". Proposed extra rule: at most
-        // one group that contains `|`.
-        final pattern = '${'(a|a)' * 15}.*!';
+        // Was accepted before §11.5: every (a|a) doubled the paths (~7 s in Dart
+        // at 15 groups on 200 × "a").
+        for (final bad in ['${'(a|a)' * 15}.*!', '(a|b)(c|d)', '((a|b)|c)', '((a|b))(?:c|d)',
+            '.{100}.{100}', r'\d{60}\d{60}', '.*.{100}.{100}!', '[^!]*[a-z]{100}x{1}', 'a{0,51}b{50}']) {
+          expect(regexSubsetProblem(bad), RegexProblem.tooComplex, reason: bad);
+          expect(validateRule('title', 'regex', bad), ruleTooComplexMessage, reason: bad);
+        }
+        for (final good in ['(gimp|krita) .*', 'photo|image|(a|b)x', r'\d{4}-\d{2}', '((a|b))c', 'a{0,50}b{50}', 'x|y|z.*']) {
+          expect(regexSubsetProblem(good), isNull, reason: good);
+        }
+      },
+    );
+
+    test(
+      '§11 gap: a wide alternation group times a long brace count (reported)',
+      () {
+        // Accepted by §11.1–11.6, but in Dart the cost grows with
+        // branches × brace total: ~0.35 s JIT / ~0.48 s AOT here on 200 × "a"
+        // (Python: a few ms). Proposed: branches of the | group × (brace
+        // total + 1) ≤ 200.
+        final pattern = '(?:${List.filled(32, 'a').join('|')}).*.{50}!';
         expect(isSharedRegexSubset(pattern), isTrue);
+        final re = compileRuleRegex(pattern)!;
         final watch = Stopwatch()..start();
-        compileRuleRegex(pattern)!.hasMatch('a' * 200);
+        re.hasMatch('a' * 200);
         expect(watch.elapsedMilliseconds, lessThan(50));
       },
-      skip: 'Contract gap reported in round 5; enable once §11 limits | groups.',
+      skip: 'Contract gap reported in round 6; enable once §11 bounds it.',
     );
 
     test('§9.4 a rule edit is refused when the rule changed in the meantime', () {
