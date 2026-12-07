@@ -18,6 +18,7 @@ import 'package:maprisma_core_kit/screenshot.dart'
         saveScreenshotNote,
         screenshotFolder,
         screenshotNoteLimit;
+import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
 
@@ -46,6 +47,8 @@ class AiMonitorApp extends StatefulWidget {
     this.followDesktopLook = true,
     this.enableWindowKeepers = true,
     this.screenshots,
+    this.updater,
+    this.startUpdater = false,
   });
 
   final AppState state;
@@ -56,6 +59,9 @@ class AiMonitorApp extends StatefulWidget {
   /// Optional folder override for F12 screenshots (used in tests).
   final String? screenshots;
 
+  final Updater? updater;
+  final bool startUpdater;
+
   @override
   State<AiMonitorApp> createState() => _AiMonitorAppState();
 }
@@ -65,6 +71,8 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   final GlobalKey<NavigatorState> _navigator = GlobalKey<NavigatorState>();
   final GlobalKey<ScaffoldMessengerState> _messenger = GlobalKey<ScaffoldMessengerState>();
   late final EscFallback _esc;
+  late final Updater _updater;
+  late final bool _ownsUpdater;
   WindowStyleWatcher? _windowStyle;
   WindowSizeKeeper? _sizeKeeper;
   Timer? _lookTimer;
@@ -83,6 +91,21 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
       sidePage: () => widget.state.hasSidePage,
       onBack: () => widget.state.goBack(),
     )..attach();
+
+    _ownsUpdater = widget.updater == null;
+    _updater = widget.updater ??
+        Updater(
+          UpdateApp(
+            id: 'ai-monitor',
+            repo: 'maprisma/ai-monitor',
+            assetPrefix: 'Maprisma-AI-Monitor',
+            version: '0.2.2',
+          ),
+          language: widget.state.i18n.effectiveLanguage,
+        );
+    if (widget.startUpdater && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_updater.start());
+    }
 
     if (widget.followWindowStyle) {
       _windowStyle = WindowStyleWatcher();
@@ -159,6 +182,9 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     _sizeKeeper?.dispose();
     _lookTimer?.cancel();
     _windowStyle?.dispose();
+    if (_ownsUpdater) {
+      _updater.dispose();
+    }
     _esc.detach();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -277,7 +303,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
           child: _esc.wrap(child ?? const SizedBox.shrink()),
         );
       },
-      home: AiMonitorShell(state: widget.state),
+      home: AiMonitorShell(state: widget.state, updater: _updater),
     );
   }
 
@@ -301,10 +327,12 @@ class AiMonitorShell extends StatefulWidget {
     super.key,
     required this.state,
     this.onScreenshot,
+    this.updater,
   });
 
   final AppState state;
   final VoidCallback? onScreenshot;
+  final Updater? updater;
 
   @override
   State<AiMonitorShell> createState() => _AiMonitorShellState();
@@ -373,7 +401,7 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
 
         Widget body;
         if (s.settingsOpen) {
-          body = MonitorSettingsPage(state: s);
+          body = MonitorSettingsPage(state: s, updater: widget.updater);
         } else if (s.helpOpen) {
           body = MonitorHelpPage(state: s);
         } else {
@@ -426,6 +454,14 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
                           ),
                         ),
                         const SizedBox(width: 8),
+                        if (widget.updater != null) ...[
+                          UpdateHeaderButton(
+                            updater: widget.updater!,
+                            onOpenSettings: s.openSettings,
+                            language: i18n.effectiveLanguage,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
                         IconButton(
                           tooltip: i18n.tr('refresh'),
                           onPressed: s.refreshAll,

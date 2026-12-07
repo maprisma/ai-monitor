@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
@@ -19,9 +20,10 @@ import 'topic_groups_section.dart';
 ///   updated Known Low #2 hint)
 /// - Clear all history (two-step confirm; finished works only)
 class MonitorSettingsPage extends StatelessWidget {
-  const MonitorSettingsPage({super.key, required this.state});
+  const MonitorSettingsPage({super.key, required this.state, this.updater});
 
   final AppState state;
+  final Updater? updater;
 
   @override
   Widget build(BuildContext context) {
@@ -257,6 +259,11 @@ class MonitorSettingsPage extends StatelessWidget {
         ),
         // Topic groups (task 07)
         TopicGroupsSection(state: state, disabled: configBlocked),
+        if (updater != null)
+          UpdateSettingsSection(
+            updater: updater!,
+            language: i18n.effectiveLanguage,
+          ),
       ],
     );
   }
