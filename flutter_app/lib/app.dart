@@ -100,7 +100,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
             id: 'ai-monitor',
             repo: 'maprisma/ai-monitor',
             assetPrefix: 'Maprisma-AI-Monitor',
-            version: '0.2.2',
+            version: '0.2.3',
           ),
           language: widget.state.i18n.effectiveLanguage,
         );
