@@ -8,6 +8,7 @@ use ai_monitor_bar::paths::Paths;
 use ai_monitor_bar::programs::{self, Programs};
 use ai_monitor_bar::state::{self, Look, Poller, Status};
 use ai_monitor_bar::{SNI_ID, TRAY_NAME};
+mod watcher;
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{
@@ -386,6 +387,18 @@ async fn refresh(state: &Shared, connection: &Connection, status: Status) -> zbu
     Ok(())
 }
 
+/// Starts a command in the background (stdin closed); a task on the tray's one thread reaps it.
+fn start(command: programs::Command) {
+    match tokio::process::Command::new(&command.program).args(&command.args).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(err) => eprintln!("maprisma-ai-monitor bar: could not run {}: {err}", command.program.display()),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::session();
@@ -415,42 +428,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     }
 
-    // Register with StatusNotifierWatcher, and re-register if Plasma or the bar restarts.
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let owner = match zbus::fdo::DBusProxy::new(&watcher_connection).await {
-                Ok(p) => p
-                    .get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap())
-                    .await
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered {
-                if let Ok(proxy) = zbus::Proxy::new(
-                    &watcher_connection,
-                    owner.as_str(),
-                    "/StatusNotifierWatcher",
-                    "org.kde.StatusNotifierWatcher",
-                )
-                .await
-                {
-                    if proxy
-                        .call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,))
-                        .await
-                        .is_ok()
-                    {
-                        registered = owner;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    // Register with StatusNotifierWatcher now and whenever one (re)appears (Plasma or the bar
+    // restarted): the bus signals it, nothing is polled.
+    tokio::spawn(watcher::keep_registered(connection.clone(), TRAY_NAME.into()));
 
     let mut poller = Poller::new(paths.clone());
     let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -485,7 +465,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Action::Quit => return Ok(()),
                 };
                 if let Some(cmd) = command {
-                    programs::spawn_logged(cmd);
+                    start(cmd);
                 }
             }
         }

@@ -44,14 +44,19 @@ fn watch() -> Subscription<Message> {
                 let programs = Programs::session();
                 let mut poller = Poller::new(paths.clone());
                 let mut known = Status::default();
+                let mut sent: Option<Status> = None;
                 loop {
-                    if poller.prefs_changed() {
+                    let language_changed = poller.prefs_changed();
+                    if language_changed {
                         ai_monitor_bar::i18n::set_language(&paths.language());
                     }
                     if poller.due(std::time::Instant::now()) {
                         known = state::read_status(&programs).await.unwrap_or_default();
                     }
-                    let _ = output.try_send(Message::Status(known.clone()));
+                    // sent on only when it changed (or the language did)
+                    if (language_changed || sent.as_ref() != Some(&known)) && output.try_send(Message::Status(known.clone())).is_ok() {
+                        sent = Some(known.clone());
+                    }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             },

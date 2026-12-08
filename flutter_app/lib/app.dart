@@ -23,6 +23,7 @@ import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
 
 import 'app_state.dart';
+import 'desktop_look.dart';
 import 'i18n.dart';
 import 'pages/help_page.dart';
 import 'pages/history_page.dart';
@@ -141,7 +142,8 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   Future<void> _refreshDesktopLook() async {
     try {
       final look = await readDesktopLook();
-      if (!mounted) return;
+      // Every 3 s: rebuild the whole app only when the look changed.
+      if (!mounted || sameDesktopLook(_desktopLook, look)) return;
       setState(() => _desktopLook = look);
     } on Object {
       // Fall back cleanly to platform theme on generic desktops.
