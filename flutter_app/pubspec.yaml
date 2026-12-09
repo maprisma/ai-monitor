@@ -1,7 +1,7 @@
 name: maprisma_ai_monitor
 description: Maprisma AI Monitor — a simple, readable diary of what AI assistants do for you across COSMIC, KDE Plasma, and Hyprland.
 publish_to: 'none'
-version: 0.2.3+6
+version: 0.2.4+7
 
 environment:
   sdk: '>=3.8.0 <4.0.0'
