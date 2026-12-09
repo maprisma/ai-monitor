@@ -124,7 +124,7 @@ fn action_of(event: Event) -> Option<Action> {
     match event {
         Event::Activate { .. } | Event::SecondaryActivate { .. } => Some(Action::Toggle),
         Event::Menu(id) => menu().activate(id),
-        Event::Scroll { .. } => None,
+        _ => None, // wheel, menu opened or closed: nothing
     }
 }
 
@@ -220,6 +220,7 @@ mod tests {
         assert_eq!(action_of(Event::Menu(2)), None);
         assert_eq!(action_of(Event::Menu(99)), None);
         assert_eq!(action_of(Event::Scroll { delta: 1, orientation: "vertical".into() }), None);
+        assert_eq!(action_of(Event::MenuOpened(0)), None);
     }
 
     #[test]
