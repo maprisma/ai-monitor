@@ -56,25 +56,8 @@ pub fn find_program(
     None
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-impl Command {
-    /// Starts the command in the background (stdin closed) and reaps it on a thread.
-    pub fn spawn(&self) -> std::io::Result<()> {
-        let mut child = std::process::Command::new(&self.program)
-            .args(&self.args)
-            .stdin(std::process::Stdio::null())
-            .spawn()?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-}
+/// A program with its arguments, started detached (stdin closed; maprisma-kit-applet's).
+pub use maprisma_kit_applet::programs::Command;
 
 /// Spawns [command] and writes any spawn error to stderr.
 pub fn spawn_logged(command: Command) {
@@ -112,24 +95,24 @@ impl Programs {
     /// Left click: toggle the main window (shown -> hidden, else shown and raised).
     pub fn toggle(&self) -> Option<Command> {
         Some(Command {
-            program: self.window.clone()?,
             args: vec!["--toggle".into()],
+            ..Command::new(self.window.clone()?, &[])
         })
     }
 
     /// Context menu "Open AI Monitor": show and raise the main window.
     pub fn open(&self) -> Option<Command> {
         Some(Command {
-            program: self.window.clone()?,
             args: vec![],
+            ..Command::new(self.window.clone()?, &[])
         })
     }
 
     /// Read-only bar status JSON snapshot from the bundled core binary.
     pub fn bar_status(&self) -> Option<Command> {
         Some(Command {
-            program: self.core.clone()?,
             args: vec!["--bar-status".into()],
+            ..Command::new(self.core.clone()?, &[])
         })
     }
 }

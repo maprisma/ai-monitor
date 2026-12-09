@@ -2,32 +2,16 @@
 //! Follows the UI language in `~/.config/maprisma/ai-monitor.json` (`auto` -> locale).
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub const LANGUAGES: [&str; 8] = ["en", "de", "fr", "es", "it", "pt", "nl", "pl"];
+pub use maprisma_kit_applet::i18n::LANGUAGES;
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
-/// Resolve a configured language (`en`..`pl`) or `auto` against `LC_ALL`, `LC_MESSAGES`, `LANG`.
-pub fn resolve(setting: &str, env: &[Option<String>; 3]) -> usize {
-    if let Some(i) = LANGUAGES.iter().position(|l| *l == setting) {
-        return i;
-    }
-    let locale = env
-        .iter()
-        .flatten()
-        .find(|v| !v.is_empty())
-        .map(String::as_str)
-        .unwrap_or("en");
-    let code = locale
-        .split(['_', '.', '@', '-', ' '])
-        .next()
-        .unwrap_or("en")
-        .to_lowercase();
-    LANGUAGES.iter().position(|l| *l == code).unwrap_or(0)
-}
+/// Resolve a configured language (`en`..`pl`) or `auto` against `LC_ALL`, `LC_MESSAGES`, `LANG`
+/// (maprisma-kit-applet's).
+pub use maprisma_kit_applet::i18n::resolve;
 
 pub fn set_language(setting: &str) {
-    let env = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|k| std::env::var(k).ok());
-    CURRENT.store(resolve(setting, &env), Ordering::Relaxed);
+    CURRENT.store(maprisma_kit_applet::i18n::resolve_session(setting), Ordering::Relaxed);
 }
 
 pub fn current() -> &'static str {
