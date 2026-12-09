@@ -34,15 +34,20 @@ ln -sf "$OPT_DIR/bin/maprisma-ai-monitor-mcp" "$BIN_DIR/maprisma-ai-monitor-mcp"
 ln -sf "$OPT_DIR/bin/maprisma-ai-monitor-applet" "$BIN_DIR/maprisma-ai-monitor-applet"
 ln -sf "$OPT_DIR/bin/maprisma-ai-monitor-tray" "$BIN_DIR/maprisma-ai-monitor-tray"
 
+# $4 = keep: an existing $dst's Hidden=true stays (the Bar page in Maprisma Settings took the
+# tray out); only for the autostart entry.
 install_desktop() {
   src="$1"
   dst="$2"
   exec_path="$3"
+  hidden=
+  if [ "${4:-}" = keep ] && [ -f "$dst" ] && grep -qx 'Hidden=true' "$dst"; then hidden=1; fi
   awk -v p="$exec_path" '
     /^Exec=/ { print "Exec=\"" p "\""; print "TryExec=" p; next }
     /^TryExec=/ { next }
     { print }
   ' "$src" > "$dst.tmp.$$"
+  if [ -n "$hidden" ]; then echo 'Hidden=true' >> "$dst.tmp.$$"; fi
   mv "$dst.tmp.$$" "$dst"
 }
 
@@ -61,7 +66,8 @@ install_desktop \
 install_desktop \
   "$HERE/share/autostart/io.github.ubruckhaus.CosmicMaprismaAiMonitor.Tray.desktop" \
   "$AUTOSTART_DIR/io.github.ubruckhaus.CosmicMaprismaAiMonitor.Tray.desktop" \
-  "$OPT_DIR/bin/maprisma-ai-monitor-tray"
+  "$OPT_DIR/bin/maprisma-ai-monitor-tray" \
+  keep
 
 # Icons (app + symbolic + bar states).
 for svg in "$HERE/share/icons/hicolor/scalable/apps/"*.svg; do
