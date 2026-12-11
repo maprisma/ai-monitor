@@ -19,6 +19,7 @@ import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'agents.dart';
+import 'connect.dart';
 import 'paths.dart';
 import 'sanitize.dart';
 import 'topic_groups.dart';
@@ -177,7 +178,7 @@ bool agentsReadHistory({
   Map<String, String>? environment,
   int? expectedUid,
 }) {
-  final key = agentKey(agent);
+  final key = agentKey(agent) ?? normalizeAgentSlug(agent);
   if (key == null) return (type: null, plan: null);
   final cfg = config ??
       (readDisk
@@ -215,14 +216,16 @@ Map<String, BillingSetting> readBilling({
   final billing = cfg?['billing'];
   if (billing is! Map) return <String, BillingSetting>{};
   final out = <String, BillingSetting>{};
-  for (final id in billingAgentIds) {
-    final entry = billing[id];
+  for (final rawKey in billing.keys) {
+    if (rawKey is! String) continue;
+    if (!billingAgentIds.contains(rawKey) && !isValidAgentId(rawKey)) continue;
+    final entry = billing[rawKey];
     if (entry is! Map) continue;
     final kind = entry['type'];
     if (kind is! String || !billingTypes.contains(kind)) continue;
     final rawPlan = kind == 'subscription' ? entry['plan'] : null;
     final cleanPlan = sanitizeText(rawPlan, billingPlanCap);
-    out[id] = (type: kind, plan: cleanPlan.isEmpty ? null : cleanPlan);
+    out[rawKey] = (type: kind, plan: cleanPlan.isEmpty ? null : cleanPlan);
   }
   return out;
 }
@@ -441,7 +444,21 @@ String writeBilling(
   Map<String, String>? environment,
   int? expectedUid,
 }) {
-  if (!billingAgentIds.contains(agentId)) {
+  var allowed = billingAgentIds.contains(agentId) ||
+      (type == null && isValidAgentId(agentId));
+  if (!allowed && isValidAgentId(agentId)) {
+    try {
+      final explicitHome = environment != null ? environment['HOME'] : null;
+      allowed = knownAgentIds(
+        home: (explicitHome != null && explicitHome.isNotEmpty) ? explicitHome : null,
+        environment: environment,
+        expectedUid: expectedUid,
+      ).contains(agentId);
+    } on ConnectError {
+      allowed = false;
+    }
+  }
+  if (!allowed) {
     throw SettingsError('Unknown agent: $agentId.');
   }
   if (type != null && !billingTypes.contains(type)) {

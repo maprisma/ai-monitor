@@ -19,6 +19,7 @@ const Map<String, ({String short, int colorValue})> agentVisuals = {
   'lmstudio': (short: 'LM', colorValue: 0xFFE0B45E),
   'codex': (short: 'Cx', colorValue: 0xFF5FB38F),
   'goose': (short: 'Go', colorValue: 0xFFE06C75),
+  'pi': (short: 'Pi', colorValue: 0xFF4EC9B0),
 };
 
 const List<int> extraAgentColors = <int>[
@@ -56,7 +57,8 @@ String agentInitials(String id, [String? label]) {
 /// Stable ARGB colour integer per agent name.
 int agentColorValue(Object? name) {
   final id = matchAgent(name);
-  if (id.isNotEmpty) return agentVisuals[id]!.colorValue;
+  final vis = id.isNotEmpty ? agentVisuals[id] : null;
+  if (vis != null) return vis.colorValue;
   final text = name?.toString() ?? '';
   var hash = 0;
   for (var i = 0; i < text.length; i++) {
@@ -75,7 +77,15 @@ String agentColorHex(Object? name) {
 List<Map<String, Object?>> worksOfAgent(
   List<Map<String, Object?>> works,
   String id,
-) => works.where((w) => matchAgent(w['agent']) == id).toList();
+) {
+  final lowerId = id.toLowerCase();
+  return works.where((w) {
+    final matched = matchAgent(w['agent']);
+    if (matched.isNotEmpty) return matched == id;
+    final slug = normalizeAgentSlug(w['agent']);
+    return slug != null && slug == lowerId;
+  }).toList();
+}
 
 /// Points on a circle for [count] nodes, starting at the top and going clockwise.
 List<({double x, double y})> ringPoints(

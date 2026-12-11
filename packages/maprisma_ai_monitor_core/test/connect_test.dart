@@ -34,7 +34,7 @@ void main() {
   });
 
   group('Detection, paths, and manual agents', () {
-    test('detect returns all 8 agents in fixed order; gemini requires its binary', () {
+    test('detect returns all 9 built-in agents in fixed order; gemini requires its binary', () {
       Directory(p.join(tempHome.path, '.claude')).createSync();
       Directory(p.join(tempHome.path, '.gemini', 'antigravity-cli')).createSync(recursive: true);
 
@@ -52,6 +52,7 @@ void main() {
         'lmstudio',
         'codex',
         'goose',
+        'pi',
       ]);
       final byId = {for (final a in list) a['id'] as String: a};
       expect(byId['claude']!['installed'], isTrue);
@@ -594,6 +595,152 @@ void main() {
       final res = connectAgent('claude', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd);
       expect(res['connected'], isTrue);
       expect(res['warning'], isA<String>());
+    });
+
+    test('pi auto-connects with direct exposure and AGENTS.md rule, then disconnects cleanly', () {
+      Directory(p.join(tempHome.path, '.pi', 'agent')).createSync(recursive: true);
+      final mcpFile = File(p.join(tempHome.path, '.pi', 'agent', 'mcp.json'));
+      final ruleFile = File(p.join(tempHome.path, '.pi', 'agent', 'AGENTS.md'));
+
+      final res = connectAgent(
+        'pi',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(res['connected'], isTrue);
+      expect(res['rule'], isTrue);
+      final parsed = jsonDecode(mcpFile.readAsStringSync()) as Map<String, Object?>;
+      final entry = (parsed['mcpServers'] as Map)['ai-monitor'] as Map;
+      expect(entry['command'], fakeServerCmd.first);
+      expect(entry['exposure'], 'direct');
+      expect(ruleFile.readAsStringSync(), contains(ruleStartMarker));
+
+      final disc = disconnectAgent(
+        'pi',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(disc['connected'], isFalse);
+      expect(disc['rule'], isFalse);
+    });
+
+    test('dynamic Maprisma add-ons are discovered when installed or connected and ignore unsafe TOMLs', () {
+      final addonsDir = Directory(p.join(tempHome.path, '.local', 'lib', 'maprisma', 'addons'))
+        ..createSync(recursive: true);
+
+      // 1. Uninstalled JSON auto add-on: hidden until installed.
+      final cursorAddon = Directory(p.join(addonsDir.path, 'agent-cursor-agent'))..createSync();
+      File(p.join(cursorAddon.path, 'agent.toml')).writeAsStringSync('''
+command = "cursor-agent"
+name = "Cursor Agent"
+data = ["~/.cursor"]
+
+[mcp]
+path = "~/.cursor/mcp.json"
+''');
+
+      // 2. Installed manual JSON add-on with nested dotted key (like OpenClaw).
+      final openclawAddon = Directory(p.join(addonsDir.path, 'agent-openclaw'))..createSync();
+      File(p.join(openclawAddon.path, 'agent.toml')).writeAsStringSync('''
+command = "openclaw"
+name = "OpenClaw"
+data = ["~/.openclaw"]
+
+[mcp]
+path = "~/.openclaw/openclaw.json"
+key = "mcp.servers"
+shape = "openclaw"
+write = "hook"
+''');
+      final openclawDir = Directory(p.join(tempHome.path, '.openclaw'))..createSync();
+      File(p.join(openclawDir.path, 'openclaw.json')).writeAsStringSync(
+        '{"mcp": {"servers": {"ai-monitor": {"command": "/bin/true"}}}}\n',
+      );
+
+      // 3. Unsafe add-on with path traversal, unknown format, or group-writable dir: ignored.
+      final badAddon = Directory(p.join(addonsDir.path, 'agent-evil'))..createSync();
+      File(p.join(badAddon.path, 'agent.toml')).writeAsStringSync('''
+command = "evil"
+name = "Evil"
+data = ["~/.evil"]
+
+[mcp]
+path = "~/../etc/passwd"
+''');
+      Directory(p.join(tempHome.path, '.evil')).createSync();
+
+      final weirdFmtAddon = Directory(p.join(addonsDir.path, 'agent-weirdfmt'))..createSync();
+      File(p.join(weirdFmtAddon.path, 'agent.toml')).writeAsStringSync('''
+command = "weirdfmt"
+name = "WeirdFmt"
+data = ["~/.weirdfmt"]
+
+[mcp]
+path = "~/.weirdfmt/cfg.jsonc"
+format = "jsonc"
+''');
+      Directory(p.join(tempHome.path, '.weirdfmt')).createSync();
+
+      final writableAddon = Directory(p.join(addonsDir.path, 'agent-worldwrite'))..createSync();
+      File(p.join(writableAddon.path, 'agent.toml')).writeAsStringSync('''
+command = "worldwrite"
+name = "WorldWrite"
+data = ["~/.worldwrite"]
+
+[mcp]
+path = "~/.worldwrite/mcp.json"
+''');
+      chmodPath(writableAddon.path, 0x1ff); // 0777
+      Directory(p.join(tempHome.path, '.worldwrite')).createSync();
+
+      final list1 = detectAgents(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      final ids1 = list1.map((a) => a['id']).toList();
+      expect(ids1, isNot(contains('cursor-agent'))); // not installed yet
+      expect(ids1, isNot(contains('evil'))); // unsafe path rejected
+      expect(ids1, isNot(contains('weirdfmt'))); // unknown format rejected
+      expect(ids1, isNot(contains('worldwrite'))); // writable dir rejected
+      expect(ids1, contains('openclaw'));
+      final openclaw = list1.firstWhere((a) => a['id'] == 'openclaw');
+      expect(openclaw['mode'], 'manual');
+      expect(openclaw['connected'], isTrue);
+      final openclawGuide = agentGuide(
+        'openclaw',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(openclawGuide['config_snippet'], contains('"servers"'));
+
+      // Install cursor-agent and verify dynamic auto connect/disconnect/undo!
+      Directory(p.join(tempHome.path, '.cursor')).createSync();
+      final list2 = detectAgents(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      final cursor = list2.firstWhere((a) => a['id'] == 'cursor-agent');
+      expect(cursor['mode'], 'auto');
+      expect(cursor['installed'], isTrue);
+
+      final conn = connectAgent(
+        'cursor-agent',
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(conn['connected'], isTrue);
+      final undone = undoAgentChange(
+        home: tempHome.path,
+        environment: env,
+        serverCommandOverride: fakeServerCmd,
+      );
+      expect(undone?['connected'], isFalse);
     });
   });
 }

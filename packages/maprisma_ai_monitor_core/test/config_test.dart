@@ -153,4 +153,54 @@ void main() {
       throwsA(isA<SettingsError>()),
     );
   });
+
+  test('billing supports pi and discovered dynamic add-on IDs while rejecting unknown/invalid IDs', () {
+    final addons = Directory(p.join(tempHome.path, '.local', 'lib', 'maprisma', 'addons'))
+      ..createSync(recursive: true);
+    final openclawDir = Directory(p.join(addons.path, 'agent-openclaw'))..createSync();
+    File(p.join(openclawDir.path, 'agent.toml')).writeAsStringSync(
+      'command = "openclaw"\nname = "OpenClaw"\n[mcp]\npath = "~/.openclaw/openclaw.json"\nkey = "mcp.servers"\nwrite = "hook"\n',
+    );
+    final cursorDir = Directory(p.join(addons.path, 'agent-cursor-agent'))..createSync();
+    File(p.join(cursorDir.path, 'agent.toml')).writeAsStringSync(
+      'command = "cursor-agent"\nname = "Cursor Agent"\n[mcp]\npath = "~/.cursor/mcp.json"\n',
+    );
+
+    writeBilling('pi', type: 'local', environment: env);
+    writeBilling('openclaw', type: 'local', environment: env);
+    writeBilling('cursor-agent', type: 'subscription', plan: 'Pro', environment: env);
+
+    final all = readBilling(environment: env);
+    expect(all['pi'], (type: 'local', plan: null));
+    expect(all['openclaw'], (type: 'local', plan: null));
+    expect(all['cursor-agent'], (type: 'subscription', plan: 'Pro'));
+
+    expect(billingForAgent('Pi', environment: env), (type: 'local', plan: null));
+    expect(billingForAgent('OpenClaw', environment: env), (type: 'local', plan: null));
+    expect(billingForAgent('Cursor Agent', environment: env), (type: 'subscription', plan: 'Pro'));
+
+    // Removing an uninstalled dynamic add-on's stale billing entry still works.
+    openclawDir.deleteSync(recursive: true);
+    writeBilling('openclaw', type: null, environment: env);
+    expect(readBilling(environment: env).containsKey('openclaw'), isFalse);
+
+    // Missing HOME raises SettingsError (never ConnectError).
+    expect(
+      () => writeBilling('zed', type: 'free', configPath: cfgPath, environment: const {}),
+      throwsA(isA<SettingsError>()),
+    );
+
+    expect(
+      () => writeBilling('zed', type: 'free', environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    expect(
+      () => writeBilling('../bad', type: 'local', environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    expect(
+      () => writeBilling('Bad Agent', type: 'local', environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+  });
 }

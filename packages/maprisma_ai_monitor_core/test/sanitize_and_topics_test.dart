@@ -157,8 +157,13 @@ void main() {
       expect(agentKey('lms'), 'lmstudio');
       expect(agentKey('codex-mcp-client'), 'codex');
       expect(agentKey('goose'), 'goose');
+      expect(agentKey('pi'), 'pi');
+      expect(agentKey('pi-coding-agent'), 'pi');
+      expect(agentKey('Oh My Pi'), isNull);
+      expect(agentKey('Raspberry Pi'), isNull);
       expect(agentKey('agyle'), isNull);
       expect(agentKey('helms'), isNull);
+      expect(agentKey('api'), isNull);
       expect(agentKey('unknown'), isNull);
     });
 
@@ -169,6 +174,8 @@ void main() {
       expect(agentLabel('gemini-cli-mcp-client'), 'Gemini CLI');
       expect(agentLabel('codex-mcp-client'), 'Codex');
       expect(agentLabel('lm-studio'), 'LM Studio');
+      expect(agentLabel('pi'), 'Pi');
+      expect(agentLabel('pi-coding-agent'), 'Pi');
       expect(agentLabel('Claude Desktop'), 'Claude Desktop');
       expect(agentLabel('Custom Agent'), 'Custom Agent');
     });

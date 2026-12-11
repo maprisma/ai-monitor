@@ -23,6 +23,7 @@ final List<({String id, RegExp pattern})> agentAliases =
       (id: 'lmstudio', pattern: RegExp(r'lm.?studio|(^|[^a-z])lms([^a-z]|$)', caseSensitive: false)),
       (id: 'codex', pattern: RegExp(r'codex', caseSensitive: false)),
       (id: 'goose', pattern: RegExp(r'goose', caseSensitive: false)),
+      (id: 'pi', pattern: RegExp(r'^pi(?:[\s_-]+(?:coding[\s_-]*)?agent)?$', caseSensitive: false)),
     ]);
 
 /// Exact MCP `clientInfo.name` values mapped to user-facing agent labels.
@@ -35,6 +36,8 @@ const Map<String, String> clientLabels = <String, String>{
   'lmstudio': 'LM Studio',
   'lm-studio': 'LM Studio',
   'goose': 'Goose',
+  'pi': 'Pi',
+  'pi-coding-agent': 'Pi',
 };
 
 /// Patterns unifying agent self-reported names (e.g. `"Antigravity (agy)"`) to
@@ -49,12 +52,32 @@ final List<({String label, RegExp pattern})> labelPatterns =
       (label: 'LM Studio', pattern: RegExp(r'lm[\s_-]?studio', caseSensitive: false)),
       (label: 'Codex', pattern: RegExp(r'codex', caseSensitive: false)),
       (label: 'Goose', pattern: RegExp(r'^goose\b', caseSensitive: false)),
+      (label: 'Pi', pattern: RegExp(r'^pi(?:[\s_-]+(?:coding[\s_-]*)?agent)?$', caseSensitive: false)),
     ]);
 
-/// Agent IDs valid for `config.json["billing"]`.
+/// Built-in agent IDs for `config.json["billing"]`.
 final List<String> billingAgentIds = List<String>.unmodifiable(
   agentAliases.map((entry) => entry.id),
 );
+
+final RegExp _dynamicAgentIdRe = RegExp(r'^[a-z0-9][a-z0-9_-]{0,39}$');
+
+/// Whether [id] is a safe normalized agent identifier (built-in or dynamic).
+bool isValidAgentId(String id) => _dynamicAgentIdRe.hasMatch(id);
+
+/// Normalize a raw agent display or MCP client name into a lowercase slug, or `null`.
+String? normalizeAgentSlug(Object? name) {
+  if (name is! String) return null;
+  final trimmed = name.trim();
+  if (trimmed.isEmpty) return null;
+  final cut = trimmed.length > 200 ? trimmed.substring(0, 200) : trimmed;
+  final slug = cut
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9_-]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+  if (!isValidAgentId(slug)) return null;
+  return slug;
+}
 
 /// Map an agent or MCP client name to its `connect` agent id (`"claude"`, `"agy"`, …)
 /// or `null` when unknown.

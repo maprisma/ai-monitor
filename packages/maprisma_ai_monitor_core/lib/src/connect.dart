@@ -25,6 +25,7 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
+import 'agents.dart';
 import 'json_span.dart';
 import 'paths.dart';
 
@@ -214,16 +215,353 @@ const List<_AgentSpec> _agentSpecs = <_AgentSpec>[
     rule: _PathRef(_PathBase.xdg, 'goose/.goosehints'),
     maxBytes: connectMaxBytes,
   ),
+  _AgentSpec(
+    id: 'pi',
+    label: 'Pi',
+    mode: 'auto',
+    bins: ['pi'],
+    dirs: [_PathRef(_PathBase.home, '.pi/agent')],
+    config: _PathRef(_PathBase.home, '.pi/agent/mcp.json'),
+    key: 'mcpServers',
+    style: 'pi',
+    rule: _PathRef(_PathBase.home, '.pi/agent/AGENTS.md'),
+    maxBytes: connectMaxBytes,
+  ),
 ];
 
-/// Fixed ordered list of supported agent IDs.
+/// Fixed ordered list of built-in agent IDs.
 final List<String> connectAgentIds = List<String>.unmodifiable(
   _agentSpecs.map((a) => a.id),
 );
 
-_AgentSpec _specFor(Object? agentId) {
+const int _addonTomlMaxBytes = 64 * 1024;
+const Set<String> _safeAutoJsonShapes = <String>{
+  '',
+  'plain',
+  'claude',
+  'copilot',
+  'opencode',
+  'gemini',
+  'antigravity',
+  'omp',
+};
+
+_PathRef? _parseHomeOrXdgRef(String raw, _Ctx ctx) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.contains('\x00')) return null;
+  String rel;
+  _PathBase base;
+  if (trimmed.startsWith('~/.config/')) {
+    base = _PathBase.xdg;
+    rel = trimmed.substring('~/.config/'.length);
+  } else if (trimmed.startsWith('~/')) {
+    base = _PathBase.home;
+    rel = trimmed.substring(2);
+  } else {
+    return null;
+  }
+  final norm = p.normalize(rel);
+  if (norm.isEmpty || norm == '.' || norm.startsWith('..') || p.isAbsolute(norm)) {
+    return null;
+  }
+  final resolved = ctx.resolve(_PathRef(base, norm))!;
+  if (!_withinBounds(resolved, <String>[ctx.home, ctx.xdg])) return null;
+  return _PathRef(base, norm);
+}
+
+String? _unquoteTomlValue(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.length < 2) return null;
+  final quote = trimmed[0];
+  if (quote != '"' && quote != "'") return null;
+  // Reject triple-quoted strings (not supported by this simple subset parser).
+  if (trimmed.length >= 3 && trimmed[1] == quote && trimmed[2] == quote) {
+    return null;
+  }
+  final buf = StringBuffer();
+  var escaped = false;
+  var endIdx = -1;
+  for (var i = 1; i < trimmed.length; i++) {
+    final ch = trimmed[i];
+    if (quote == '"' && escaped) {
+      buf.write(ch);
+      escaped = false;
+      continue;
+    }
+    if (quote == '"' && ch == r'\') {
+      escaped = true;
+      continue;
+    }
+    if (ch == quote) {
+      endIdx = i;
+      break;
+    }
+    buf.write(ch);
+  }
+  if (endIdx < 0) return null;
+  final rest = trimmed.substring(endIdx + 1).trim();
+  if (rest.isNotEmpty && !rest.startsWith('#')) return null;
+  return buf.toString();
+}
+
+List<String> _parseTomlStringList(String raw) {
+  final trimmed = raw.trim();
+  if (!trimmed.startsWith('[')) return const <String>[];
+  final out = <String>[];
+  var i = 1;
+  while (i < trimmed.length) {
+    final ch = trimmed[i];
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ',') {
+      i++;
+      continue;
+    }
+    if (ch == '#') {
+      final nl = trimmed.indexOf('\n', i);
+      if (nl < 0) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch == ']') break;
+    if (ch == '"' || ch == "'") {
+      final quote = ch;
+      if (i + 2 < trimmed.length && trimmed[i + 1] == quote && trimmed[i + 2] == quote) {
+        return const <String>[];
+      }
+      final buf = StringBuffer();
+      var escaped = false;
+      var closed = false;
+      i++;
+      while (i < trimmed.length) {
+        final c = trimmed[i];
+        if (quote == '"' && escaped) {
+          buf.write(c);
+          escaped = false;
+          i++;
+          continue;
+        }
+        if (quote == '"' && c == r'\') {
+          escaped = true;
+          i++;
+          continue;
+        }
+        if (c == quote) {
+          closed = true;
+          i++;
+          break;
+        }
+        buf.write(c);
+        i++;
+      }
+      if (!closed) return const <String>[];
+      final val = buf.toString();
+      if (val.isNotEmpty) out.add(val);
+      continue;
+    }
+    return const <String>[];
+  }
+  return out;
+}
+
+bool _isTrustedAddonDir(String path, _Ctx ctx) {
+  final info = fileIdentity(path, noFollow: true);
+  if (info == null) return false;
+  if ((info.mode & 0xf000) != 0x4000) return false;
+  if (info.uid != ctx.uid && info.uid != 0) return false;
+  if ((info.mode & 0x012) != 0) return false;
+  return true;
+}
+
+String? _readAddonTomlSafe(String path, _Ctx ctx) {
+  final info = fileIdentity(path, noFollow: true);
+  if (info == null) return null;
+  if ((info.mode & 0xf000) != 0x8000) return null;
+  if (info.uid != ctx.uid && info.uid != 0) return null;
+  if ((info.mode & 0x012) != 0) return null;
+  if (info.size > _addonTomlMaxBytes) return null;
+  final bytes = readRegularBytes(
+    path,
+    maxBytes: _addonTomlMaxBytes,
+    follow: false,
+    requireOwner: false,
+  );
+  if (bytes == null) return null;
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return null;
+  }
+}
+
+_AgentSpec? _parseAddonSpec(String id, String text, _Ctx ctx) {
+  var section = '';
+  String? command;
+  String? name;
+  String? label;
+  final dataPaths = <String>[];
+  String? mcpPath;
+  String? mcpFormat;
+  String? mcpKey;
+  String? mcpShape;
+  String? mcpWrite;
+
+  final lines = text.split('\n');
+  for (var idx = 0; idx < lines.length; idx++) {
+    final line = lines[idx].trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      final close = line.indexOf(']');
+      if (close > 0) {
+        section = line.substring(1, close).trim();
+      }
+      continue;
+    }
+    final eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    final key = line.substring(0, eq).trim();
+    var rhs = line.substring(eq + 1).trim();
+    if (section.isEmpty) {
+      if (key == 'command') {
+        command = _unquoteTomlValue(rhs);
+      } else if (key == 'name') {
+        name = _unquoteTomlValue(rhs);
+      } else if (key == 'label') {
+        label = _unquoteTomlValue(rhs);
+      } else if (key == 'data') {
+        final buf = StringBuffer(rhs);
+        while (!rhs.contains(']') && idx + 1 < lines.length) {
+          idx++;
+          rhs = lines[idx];
+          buf.write('\n');
+          buf.write(rhs);
+        }
+        dataPaths.addAll(_parseTomlStringList(buf.toString()));
+      }
+    } else if (section == 'mcp') {
+      if (key == 'path') {
+        mcpPath = _unquoteTomlValue(rhs);
+      } else if (key == 'format') {
+        mcpFormat = _unquoteTomlValue(rhs)?.toLowerCase();
+      } else if (key == 'key') {
+        mcpKey = _unquoteTomlValue(rhs);
+      } else if (key == 'shape') {
+        mcpShape = _unquoteTomlValue(rhs)?.toLowerCase();
+      } else if (key == 'write') {
+        mcpWrite = _unquoteTomlValue(rhs)?.toLowerCase();
+      }
+    }
+  }
+
+  if (mcpPath == null || mcpPath.isEmpty) return null;
+  final configRef = _parseHomeOrXdgRef(mcpPath, ctx);
+  if (configRef == null) return null;
+
+  final dirRefs = <_PathRef>[];
+  for (final d in dataPaths) {
+    final ref = _parseHomeOrXdgRef(d, ctx);
+    if (ref != null) dirRefs.add(ref);
+  }
+  final bins = (command != null && command.isNotEmpty) ? <String>[command] : const <String>[];
+  final displayLabel = (label != null && label.isNotEmpty)
+      ? label
+      : ((name != null && name.isNotEmpty) ? name : id);
+
+  final format = mcpFormat ?? 'json';
+  final key = (mcpKey != null && mcpKey.isNotEmpty)
+      ? mcpKey
+      : (format == 'toml' ? 'mcp_servers' : 'mcpServers');
+  final shape = mcpShape ?? '';
+
+  final String mode;
+  final String style;
+  if (format == 'toml') {
+    mode = 'manual';
+    style = 'toml';
+  } else if (format == 'yaml' || format == 'yml') {
+    mode = 'manual';
+    style = 'yaml';
+  } else if (format == 'json' || format == 'claude') {
+    if (mcpWrite == 'hook' ||
+        key.contains('.') ||
+        !_safeAutoJsonShapes.contains(shape)) {
+      mode = 'manual';
+      style = 'json-manual';
+    } else {
+      mode = 'auto';
+      if (shape == 'claude' || format == 'claude') {
+        style = 'claude';
+      } else if (shape == 'copilot') {
+        style = 'copilot';
+      } else if (shape == 'opencode') {
+        style = 'opencode';
+      } else {
+        style = 'plain';
+      }
+    }
+  } else {
+    return null;
+  }
+
+  return _AgentSpec(
+    id: id,
+    label: displayLabel,
+    mode: mode,
+    bins: bins,
+    dirs: dirRefs,
+    config: configRef,
+    key: key,
+    style: style,
+    rule: null,
+    maxBytes: connectMaxBytes,
+  );
+}
+
+List<_AgentSpec> _discoverDynamicSpecs(_Ctx ctx) {
+  final builtinIds = <String>{for (final s in _agentSpecs) s.id};
+  final seen = <String>{...builtinIds};
+  final found = <_AgentSpec>[];
+  final roots = <String>[
+    p.join(ctx.home, '.local', 'lib', 'maprisma', 'addons'),
+    if (!ctx.explicitHome) '/usr/share/maprisma/addons',
+  ];
+
+  for (final root in roots) {
+    if (!_isTrustedAddonDir(root, ctx)) continue;
+    final dir = Directory(root);
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } on FileSystemException {
+      continue;
+    }
+    entries.sort((a, b) => a.path.compareTo(b.path));
+    for (final entry in entries) {
+      if (entry is! Directory) continue;
+      if (!_isTrustedAddonDir(entry.path, ctx)) continue;
+      final base = p.basename(entry.path);
+      if (!base.startsWith('agent-')) continue;
+      final id = base.substring('agent-'.length);
+      if (!isValidAgentId(id) || seen.contains(id)) continue;
+      final tomlPath = p.join(entry.path, 'agent.toml');
+      final text = _readAddonTomlSafe(tomlPath, ctx);
+      if (text == null) continue;
+      final spec = _parseAddonSpec(id, text, ctx);
+      if (spec != null) {
+        seen.add(id);
+        found.add(spec);
+      }
+    }
+  }
+  return found;
+}
+
+_AgentSpec _specFor(Object? agentId, [_Ctx? ctx]) {
   for (final spec in _agentSpecs) {
     if (spec.id == agentId) return spec;
+  }
+  if (ctx != null && agentId is String) {
+    for (final spec in _discoverDynamicSpecs(ctx)) {
+      if (spec.id == agentId) return spec;
+    }
   }
   final shown = agentId.toString();
   final cut = shown.length > 40 ? shown.substring(0, 40) : shown;
@@ -241,7 +579,8 @@ final class _Ctx {
     this.beforeReplace,
   }) : env = environment ?? Platform.environment,
        uid = expectedUid ?? fileOwnerUid,
-       serverCmdOverride = serverCommandOverride {
+       serverCmdOverride = serverCommandOverride,
+       explicitHome = home != null {
     if (home == null) {
       final rawHome = env['HOME'] ?? '';
       if (rawHome.isEmpty) {
@@ -268,6 +607,7 @@ final class _Ctx {
   final int uid;
   final List<String>? serverCmdOverride;
   final void Function(String path)? beforeReplace;
+  final bool explicitHome;
 
   String? resolve(_PathRef? ref) {
     if (ref == null) return null;
@@ -401,6 +741,13 @@ Map<String, Object?> _buildEntry(String style, List<String> cmd) {
       'type': 'local',
       'command': List<String>.from(cmd),
       'enabled': true,
+    };
+  }
+  if (style == 'pi') {
+    return {
+      'command': cmd.first,
+      'args': cmd.sublist(1),
+      'exposure': 'direct',
     };
   }
   return {
@@ -1363,10 +1710,6 @@ bool _isInstalled(_AgentSpec spec, _Ctx ctx) {
   return (connected: true, source: source, problem: null);
 }
 
-final RegExp _tomlSectionRe = RegExp(
-  r'''^\s*\[\s*mcp_servers\.(?:ai-monitor|"ai-monitor"|'ai-monitor')\s*\]\s*(?:#.*)?$''',
-);
-
 ({bool connected, String? source, String? problem}) _manualState(
   _AgentSpec spec,
   _Ctx ctx,
@@ -1382,12 +1725,35 @@ final RegExp _tomlSectionRe = RegExp(
   if (text == null || text.isEmpty) {
     return (connected: false, source: null, problem: null);
   }
+  if (spec.style == 'json-manual') {
+    try {
+      final decoded = jsonDecode(text);
+      Object? cursor = decoded;
+      for (final seg in spec.key.split('.')) {
+        if (seg.isEmpty) continue;
+        if (cursor is! Map) {
+          cursor = null;
+          break;
+        }
+        cursor = cursor[seg];
+      }
+      if (cursor is Map && cursor.containsKey(connectServerName)) {
+        return (connected: true, source: 'manual', problem: null);
+      }
+    } on FormatException {
+      return (connected: false, source: null, problem: null);
+    }
+    return (connected: false, source: null, problem: null);
+  }
   if (spec.style == 'toml') {
+    final sectionRe = RegExp(
+      '^\\s*\\[\\s*${RegExp.escape(spec.key)}\\.(?:ai-monitor|"ai-monitor"|\'ai-monitor\')\\s*\\]\\s*(?:#.*)?\$',
+    );
     var insideServers = false;
     for (final rawLine in text.split('\n')) {
       final line = rawLine.trim();
       if (line.isEmpty || line.startsWith('#')) continue;
-      if (_tomlSectionRe.hasMatch(rawLine)) {
+      if (sectionRe.hasMatch(rawLine)) {
         return (connected: true, source: 'manual', problem: null);
       }
       if (line.startsWith('[')) {
@@ -1618,7 +1984,25 @@ Map<String, Object?> _finishAction(
 
 // ------------------------------------------------------------------ Public API
 
-/// Detect status of all 8 known AI agents (read-only; never modifies files).
+/// Built-in agent IDs plus any dynamically discovered Maprisma add-on agent IDs.
+List<String> knownAgentIds({
+  String? home,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final ctx = _Ctx(
+    home: home,
+    environment: environment,
+    expectedUid: expectedUid,
+  );
+  return <String>[
+    ...connectAgentIds,
+    for (final spec in _discoverDynamicSpecs(ctx)) spec.id,
+  ];
+}
+
+/// Detect status of all built-in AI agents plus any installed/connected
+/// Maprisma add-on agents discovered dynamically (read-only; never modifies files).
 List<Map<String, Object?>> detectAgents({
   String? home,
   Map<String, String>? environment,
@@ -1631,7 +2015,14 @@ List<Map<String, Object?>> detectAgents({
     expectedUid: expectedUid,
     serverCommandOverride: serverCommandOverride,
   );
-  return _agentSpecs.map((spec) => _detectOne(spec, ctx)).toList();
+  final out = _agentSpecs.map((spec) => _detectOne(spec, ctx)).toList();
+  for (final spec in _discoverDynamicSpecs(ctx)) {
+    final det = _detectOne(spec, ctx);
+    if (det['installed'] == true || det['connected'] == true) {
+      out.add(det);
+    }
+  }
+  return out;
 }
 
 /// Add our MCP server entry (and marked rule block) for an auto agent.
@@ -1645,7 +2036,6 @@ Map<String, Object?> connectAgent(
   List<String>? serverCommandOverride,
   void Function(String path)? beforeReplace,
 }) {
-  final spec = _specFor(agentId);
   final ctx = _Ctx(
     home: home,
     environment: environment,
@@ -1653,6 +2043,7 @@ Map<String, Object?> connectAgent(
     serverCommandOverride: serverCommandOverride,
     beforeReplace: beforeReplace,
   );
+  final spec = _specFor(agentId, ctx);
   if (spec.mode != 'auto') {
     throw ConnectError(
       '${spec.label} is connected by hand in this version. '
@@ -1684,7 +2075,6 @@ Map<String, Object?> disconnectAgent(
   List<String>? serverCommandOverride,
   void Function(String path)? beforeReplace,
 }) {
-  final spec = _specFor(agentId);
   final ctx = _Ctx(
     home: home,
     environment: environment,
@@ -1692,6 +2082,7 @@ Map<String, Object?> disconnectAgent(
     serverCommandOverride: serverCommandOverride,
     beforeReplace: beforeReplace,
   );
+  final spec = _specFor(agentId, ctx);
   if (spec.mode != 'auto') {
     throw ConnectError(
       '${spec.label} was connected by hand. To disconnect it, delete the '
@@ -1748,7 +2139,7 @@ Map<String, Object?>? undoAgentChange({
     final last = data.journal.last;
     _AgentSpec spec;
     try {
-      spec = _specFor(last['agent']);
+      spec = _specFor(last['agent'], ctx);
     } on ConnectError {
       data.pop();
       continue;
@@ -1836,13 +2227,13 @@ Map<String, Object?> agentGuide(
   int? expectedUid,
   List<String>? serverCommandOverride,
 }) {
-  final spec = _specFor(agentId);
   final ctx = _Ctx(
     home: home,
     environment: environment,
     expectedUid: expectedUid,
     serverCommandOverride: serverCommandOverride,
   );
+  final spec = _specFor(agentId, ctx);
   final config = ctx.resolve(spec.config)!;
   final rule = ctx.resolve(spec.rule);
   final cmd = ctx.serverCmd;
@@ -1851,7 +2242,7 @@ Map<String, Object?> agentGuide(
   if (spec.style == 'toml') {
     final argsJson = jsonEncode(cmd.sublist(1));
     final snippet =
-        '[mcp_servers.$connectServerName]\n'
+        '[${spec.key}.$connectServerName]\n'
         'command = ${jsonEncode(cmd.first)}\n'
         'args = $argsJson\n';
     return {
@@ -1860,14 +2251,18 @@ Map<String, Object?> agentGuide(
         'Open the file $config in a text editor. If it does not exist yet, create it. '
             'The folder name starts with a dot, so your file manager may hide it.',
         'Copy the settings below, paste them at the end of the file and save it.',
-        'Open the file $rule (create it if it does not exist yet), paste the rule text '
-            'at the end and save it.',
+        if (rule != null)
+          'Open the file $rule (create it if it does not exist yet), paste the rule text '
+              'at the end and save it.',
         'Close $label and start it again. From now on it writes a short note to AI Monitor '
             'for each task.',
-        'To disconnect later, delete the pasted lines from both files again.',
+        if (rule != null)
+          'To disconnect later, delete the pasted lines from both files again.'
+        else
+          'To disconnect later, delete the pasted lines from the file again.',
       ],
       'config_snippet': snippet,
-      'rule_text': ruleBlockText,
+      'rule_text': rule != null ? ruleBlockText : '',
     };
   }
 
@@ -1875,33 +2270,62 @@ Map<String, Object?> agentGuide(
     final argsYaml = cmd.length <= 1
         ? '[]'
         : '[${cmd.sublist(1).map(jsonEncode).join(', ')}]';
-    final snippet =
-        'extensions:\n'
-        '  $connectServerName:\n'
-        '    enabled: true\n'
-        '    type: stdio\n'
-        '    name: $connectServerName\n'
-        '    cmd: ${jsonEncode(cmd.first)}\n'
-        '    args: $argsYaml\n'
-        '    envs: {}\n'
-        '    timeout: 300\n';
+    final snippet = spec.key == 'extensions'
+        ? 'extensions:\n'
+              '  $connectServerName:\n'
+              '    enabled: true\n'
+              '    type: stdio\n'
+              '    name: $connectServerName\n'
+              '    cmd: ${jsonEncode(cmd.first)}\n'
+              '    args: $argsYaml\n'
+              '    envs: {}\n'
+              '    timeout: 300\n'
+        : '${spec.key}:\n'
+              '  $connectServerName:\n'
+              '    command: ${jsonEncode(cmd.first)}\n'
+              '    args: $argsYaml\n';
     return {
       'title': 'Connect $label to AI Monitor',
       'steps': [
         'Open the file $config in a text editor. If it does not exist yet, create it. '
             'The folder name starts with a dot, so your file manager may hide it.',
-        'If the file already has a line that says extensions:, paste the settings below '
+        'If the file already has a line that says ${spec.key}:, paste the settings below '
             'without their first line, directly under that line. Otherwise paste all of them '
             'at the end of the file.',
         'Keep the spaces at the start of each line exactly as they are, then save the file.',
-        'Open the file $rule (create it if it does not exist yet), paste the rule text '
-            'at the end and save it.',
+        if (rule != null)
+          'Open the file $rule (create it if it does not exist yet), paste the rule text '
+              'at the end and save it.',
         'Close $label and start it again. From now on it writes a short note to AI Monitor '
             'for each task.',
-        'To disconnect later, delete the pasted lines from both files again.',
+        if (rule != null)
+          'To disconnect later, delete the pasted lines from both files again.'
+        else
+          'To disconnect later, delete the pasted lines from the file again.',
       ],
       'config_snippet': snippet,
-      'rule_text': ruleBlockText,
+      'rule_text': rule != null ? ruleBlockText : '',
+    };
+  }
+
+  if (spec.style == 'json-manual') {
+    Map<String, Object?> nested = {
+      connectServerName: _buildEntry('plain', cmd),
+    };
+    for (final seg in spec.key.split('.').reversed) {
+      if (seg.isEmpty) continue;
+      nested = {seg: nested};
+    }
+    final snippet = '${const JsonEncoder.withIndent('  ').convert(nested)}\n';
+    return {
+      'title': 'Connect $label to AI Monitor',
+      'steps': [
+        'Open the file $config in a text editor and add the "$connectServerName" entry under "${spec.key}".',
+        'Close $label and start it again. From now on it writes a short note to AI Monitor for each task.',
+        'To disconnect later, remove the "$connectServerName" entry again.',
+      ],
+      'config_snippet': snippet,
+      'rule_text': '',
     };
   }
 
