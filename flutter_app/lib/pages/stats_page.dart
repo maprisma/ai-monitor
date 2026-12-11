@@ -68,11 +68,12 @@ class StatsPage extends StatelessWidget {
           i18n: i18n,
           colorForRow: (r) => Color(agentColorValue(r['key'])),
         );
-        final topicCard = _BreakdownCard(
+        final topicCard = _TopicBreakdownCard(
           title: i18n.tr('byTopic'),
           rows: byTopic,
-          i18n: i18n,
-          colorForRow: (r) => Color(state.groupColorValue(groupIdOf(r))),
+          state: state,
+          totalSeconds: activeSeconds,
+          totalWorks: worksCount,
         );
         final groupCard = _GroupBreakdownCard(rows: byGroup, state: state);
         final weeklyCard = _WeeklyGroupsCard(weeks: weekly, state: state);
@@ -370,6 +371,188 @@ class _DailyBarChart extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _TopicBreakdownCard extends StatefulWidget {
+  const _TopicBreakdownCard({
+    required this.title,
+    required this.rows,
+    required this.state,
+    required this.totalSeconds,
+    required this.totalWorks,
+  });
+
+  final String title;
+  final List<Map<String, Object?>> rows;
+  final AppState state;
+  final int totalSeconds;
+  final int totalWorks;
+
+  @override
+  State<_TopicBreakdownCard> createState() => _TopicBreakdownCardState();
+}
+
+class _TopicBreakdownCardState extends State<_TopicBreakdownCard> {
+  final Set<String> _open = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final i18n = widget.state.i18n;
+    final clusters = clusterTopicStats(
+      widget.rows,
+      totalSeconds: widget.totalSeconds,
+      totalWorks: widget.totalWorks,
+    );
+    final rowSeconds = widget.rows.fold<int>(
+      0,
+      (sum, r) => sum + ((r['active_seconds'] as num?)?.toInt() ?? 0),
+    );
+    final rowWorks = widget.rows.fold<int>(
+      0,
+      (sum, r) => sum + ((r['works'] as num?)?.toInt() ?? 0),
+    );
+    final grandSeconds = widget.totalSeconds >= rowSeconds ? widget.totalSeconds : rowSeconds;
+    final grandWorks = widget.totalWorks >= rowWorks ? widget.totalWorks : rowWorks;
+
+    double subShare(Map<String, Object?> r) {
+      final secs = (r['active_seconds'] as num?)?.toInt() ?? 0;
+      final w = (r['works'] as num?)?.toInt() ?? 0;
+      if (grandSeconds > 0) return (secs / grandSeconds).clamp(0.0, 1.0);
+      if (grandWorks > 0) return (w / grandWorks).clamp(0.0, 1.0);
+      return 0.0;
+    }
+
+    return Card(
+      key: const ValueKey('stats-by-topic'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.title,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            for (final c in clusters) ...[
+              if (c.rows.length == 1)
+                _ShareRow(
+                  label: (c.rows.first['key'] ?? c.label).toString(),
+                  works: c.works,
+                  seconds: c.activeSeconds,
+                  share: c.share,
+                  barColor: Color(widget.state.groupColorValue(c.group)),
+                  trackColor: scheme.surfaceContainerHighest,
+                  i18n: i18n,
+                )
+              else ...[
+                InkWell(
+                  key: ValueKey('stats-topic-cluster-${c.id}'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => setState(() {
+                    if (!_open.add(c.id)) _open.remove(c.id);
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _open.contains(c.id)
+                                  ? Icons.expand_less
+                                  : Icons.expand_more,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                c.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '${c.rows.length}',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const Spacer(),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${c.works} · ${i18n.formatDuration(c.activeSeconds)}',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: c.share.clamp(0.0, 1.0),
+                            minHeight: 6,
+                            backgroundColor: scheme.surfaceContainerHighest,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Color(widget.state.groupColorValue(c.group)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_open.contains(c.id))
+                  Padding(
+                    padding: const EdgeInsets.only(left: 20, top: 6, bottom: 2),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final r in c.rows) ...[
+                          _ShareRow(
+                            label: (r['key'] ?? defaultTopic).toString(),
+                            works: (r['works'] as num?)?.toInt() ?? 0,
+                            seconds: (r['active_seconds'] as num?)?.toInt() ?? 0,
+                            share: subShare(r),
+                            barColor: Color(widget.state.groupColorValue(groupIdOf(r)))
+                                .withValues(alpha: 0.75),
+                            trackColor: scheme.surfaceContainerHighest,
+                            i18n: i18n,
+                          ),
+                          const SizedBox(height: 6),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 8),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

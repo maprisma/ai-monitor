@@ -8,6 +8,9 @@ library;
 import 'dart:math' as math;
 
 import 'agents.dart';
+import 'sanitize.dart';
+import 'topic_groups.dart';
+import 'topics.dart';
 
 /// Fixed visual identity for each known agent.
 const Map<String, ({String short, int colorValue})> agentVisuals = {
@@ -383,4 +386,461 @@ String snapshotSignature({
 
   final totals = stats7['totals'] is Map ? stats7['totals'] as Map : const {};
   return '${today['day'] ?? ''}|${ids(today['live'])}|${ids(today['done'])}|${totals['works'] ?? 0}';
+}
+
+/// First-word tokens too generic to form an automatic prefix family.
+const Set<String> _prefixStopwords = <String>{
+  'the',
+  'a',
+  'an',
+  'my',
+  'new',
+  'old',
+  'all',
+  'fix',
+  'add',
+  'update',
+  'general',
+  'misc',
+  'other',
+  'local',
+  'linux',
+  'home',
+};
+
+/// Last-word tokens too generic to absorb unrelated `<modifier> <word>` topics.
+const Set<String> _suffixStopwords = <String>{
+  ..._prefixStopwords,
+  'review',
+  'release',
+  'releases',
+  'setup',
+  'test',
+  'tests',
+  'monitor',
+  'app',
+  'apps',
+  'cli',
+  'ui',
+  'bug',
+  'task',
+  'work',
+  'help',
+  'info',
+  'tool',
+  'tools',
+};
+
+final RegExp _wsSplit = RegExp(r'\s+');
+
+String _normGroupId(Object? raw) {
+  final s = raw?.toString().trim() ?? '';
+  return s.isEmpty ? uncategorisedGroupId : s;
+}
+
+String _displayTopic(Object? raw) {
+  final s = raw?.toString().trim() ?? '';
+  return s.isEmpty ? defaultTopic : s;
+}
+
+int _compareWorkRecency(Map<String, Object?> a, Map<String, Object?> b) {
+  final sa = (a['started_at'] ?? '').toString();
+  final sb = (b['started_at'] ?? '').toString();
+  final byStart = sb.compareTo(sa);
+  if (byStart != 0) return byStart;
+  final ia = (a['id'] ?? '').toString();
+  final ib = (b['id'] ?? '').toString();
+  return ib.compareTo(ia);
+}
+
+/// Computes `topicKey -> (rootKey, displayLabel)` within a single topic group.
+Map<String, ({String rootKey, String label})> _buildGroupClusters(
+  Map<String, ({String display, int weight})> topicsInGroup,
+  Map<String, String> standaloneKnown,
+) {
+  // Pass 1: count distinct topicKeys per eligible first token.
+  final byFirst = <String, List<String>>{};
+  for (final key in topicsInGroup.keys) {
+    final tokens = key.split(_wsSplit);
+    if (tokens.isEmpty) continue;
+    final first = tokens.first;
+    if (first.length >= 2 && !_prefixStopwords.contains(first)) {
+      byFirst.putIfAbsent(first, () => <String>[]).add(key);
+    }
+  }
+
+  final familyRoots = <String>{
+    for (final entry in byFirst.entries)
+      if (entry.value.length >= 2) entry.key,
+  };
+
+  // Pass 2: collect standalone 1-word topics present in this group or knownTopics.
+  final standalone = <String, String>{...standaloneKnown};
+  for (final entry in topicsInGroup.entries) {
+    final tokens = entry.key.split(_wsSplit);
+    if (tokens.length == 1 &&
+        entry.key.length >= 3 &&
+        !_suffixStopwords.contains(entry.key)) {
+      standalone[entry.key] = entry.value.display;
+    }
+  }
+
+  final keyToRoot = <String, String>{};
+  for (final key in topicsInGroup.keys) {
+    final tokens = key.split(_wsSplit);
+    final first = tokens.isNotEmpty ? tokens.first : key;
+    if (familyRoots.contains(first)) {
+      keyToRoot[key] = first;
+    } else if (tokens.length >= 2 && standalone.containsKey(tokens.last)) {
+      keyToRoot[key] = tokens.last;
+    } else {
+      keyToRoot[key] = key;
+    }
+  }
+
+  // Group member keys by root to pick a deterministic display label.
+  final rootMembers = <String, List<String>>{};
+  for (final entry in keyToRoot.entries) {
+    rootMembers.putIfAbsent(entry.value, () => <String>[]).add(entry.key);
+  }
+
+  final rootLabel = <String, String>{};
+  for (final entry in rootMembers.entries) {
+    final root = entry.key;
+    final members = entry.value;
+    if (topicsInGroup.containsKey(root)) {
+      rootLabel[root] = topicsInGroup[root]!.display;
+    } else if (standalone.containsKey(root) && members.length > 1) {
+      rootLabel[root] = standalone[root]!;
+    } else if (members.length == 1) {
+      final only = members.first;
+      // If absorbed into a standalone known topic (e.g. "Linux Gaming" -> "Gaming"),
+      // keep the standalone root label for consistency across views.
+      if (root != only && standalone.containsKey(root)) {
+        rootLabel[root] = standalone[root]!;
+      } else {
+        rootLabel[root] = topicsInGroup[only]!.display;
+      }
+    } else {
+      // Multi-topic prefix family without an exact 1-word topic (e.g. "Pi CLI", "Pi Review"):
+      // take the first whitespace token of the highest-weight member (tie-break: lexicographical).
+      members.sort((a, b) {
+        final wa = topicsInGroup[a]!.weight;
+        final wb = topicsInGroup[b]!.weight;
+        if (wb != wa) return wb.compareTo(wa);
+        return topicsInGroup[a]!.display.compareTo(topicsInGroup[b]!.display);
+      });
+      final bestDisplay = topicsInGroup[members.first]!.display;
+      rootLabel[root] = bestDisplay.split(_wsSplit).first;
+    }
+  }
+
+  return <String, ({String rootKey, String label})>{
+    for (final entry in keyToRoot.entries)
+      entry.key: (rootKey: entry.value, label: rootLabel[entry.value]!),
+  };
+}
+
+Map<String, String> _standaloneKnownMap(Iterable<String> knownTopics) {
+  final out = <String, String>{};
+  for (final raw in knownTopics) {
+    final display = raw.trim();
+    if (display.isEmpty) continue;
+    final key = topicKey(display);
+    final tokens = key.split(_wsSplit);
+    if (tokens.length == 1 &&
+        key.length >= 3 &&
+        !_suffixStopwords.contains(key)) {
+      out.putIfAbsent(key, () => display);
+    }
+  }
+  return out;
+}
+
+/// A collapsed/expandable topic cluster of works for Today or History.
+class TopicWorkCluster {
+  const TopicWorkCluster({
+    required this.id,
+    required this.rootKey,
+    required this.label,
+    required this.group,
+    required this.works,
+    required this.totalSeconds,
+    required this.subTopics,
+    required this.agents,
+  });
+
+  final String id;
+  final String rootKey;
+  final String label;
+  final String group;
+  final List<Map<String, Object?>> works;
+  final int totalSeconds;
+  final List<String> subTopics;
+  final List<String> agents;
+
+  int get totalWorks => works.length;
+}
+
+String _dominantGroup(
+  Map<String, ({int secs, int count})> groupTotals,
+) {
+  if (groupTotals.isEmpty) return uncategorisedGroupId;
+  final entries = groupTotals.entries.toList()
+    ..sort((a, b) {
+      // Prefer non-uncategorised when seconds & count tie.
+      if (b.value.secs != a.value.secs) {
+        return b.value.secs.compareTo(a.value.secs);
+      }
+      if (b.value.count != a.value.count) {
+        return b.value.count.compareTo(a.value.count);
+      }
+      final aUncat = a.key == uncategorisedGroupId ? 1 : 0;
+      final bUncat = b.key == uncategorisedGroupId ? 1 : 0;
+      if (aUncat != bUncat) return aUncat.compareTo(bUncat);
+      return a.key.compareTo(b.key);
+    });
+  return entries.first.key;
+}
+
+/// Groups [works] into deterministic topic clusters.
+///
+/// When [preserveOrder] is true (e.g. Today's finished list, already ordered by
+/// completion time), cluster members and clusters keep their input order.
+/// Otherwise works and clusters are sorted by `(started_at, id)` descending.
+List<TopicWorkCluster> groupWorksByTopicCluster(
+  List<Map<String, Object?>> works, {
+  Iterable<String> knownTopics = const <String>[],
+  bool preserveOrder = false,
+}) {
+  if (works.isEmpty) return const <TopicWorkCluster>[];
+  final standaloneKnown = _standaloneKnownMap(knownTopics);
+
+  // Collect topic weights (by task count, keeping most frequent display casing).
+  final topicDisplays = <String, Map<String, int>>{};
+  for (final w in works) {
+    final display = _displayTopic(w['topic']);
+    final key = topicKey(display);
+    final displays = topicDisplays.putIfAbsent(key, () => <String, int>{});
+    displays[display] = (displays[display] ?? 0) + 1;
+  }
+
+  final summary = <String, ({String display, int weight})>{};
+  for (final tEntry in topicDisplays.entries) {
+    final variants = tEntry.value.entries.toList()
+      ..sort((a, b) {
+        if (b.value != a.value) return b.value.compareTo(a.value);
+        return a.key.compareTo(b.key);
+      });
+    final total = tEntry.value.values.fold<int>(0, (s, v) => s + v);
+    summary[tEntry.key] = (display: variants.first.key, weight: total);
+  }
+  final mapping = _buildGroupClusters(summary, standaloneKnown);
+
+  final bucketWorks = <String, List<Map<String, Object?>>>{};
+  final bucketLabel = <String, String>{};
+
+  for (final w in works) {
+    final display = _displayTopic(w['topic']);
+    final key = topicKey(display);
+    final info = mapping[key]!;
+    final id = info.rootKey;
+    bucketWorks.putIfAbsent(id, () => <Map<String, Object?>>[]).add(w);
+    bucketLabel.putIfAbsent(id, () => info.label);
+  }
+
+  final clusters = <TopicWorkCluster>[];
+  for (final entry in bucketWorks.entries) {
+    final id = entry.key;
+    final sorted = List<Map<String, Object?>>.from(entry.value);
+    if (!preserveOrder) sorted.sort(_compareWorkRecency);
+
+    var totalSeconds = 0;
+    final groupTotals = <String, ({int secs, int count})>{};
+    final subTopicCounts = <String, int>{};
+    final subTopicDisplay = <String, String>{};
+    final seenAgents = <String>{};
+    final agents = <String>[];
+
+    for (final w in sorted) {
+      final secs = (w['active_seconds'] as num?)?.toInt() ?? 0;
+      totalSeconds += secs;
+      final g = _normGroupId(w['group']);
+      final prevG = groupTotals[g];
+      groupTotals[g] = (
+        secs: (prevG?.secs ?? 0) + secs,
+        count: (prevG?.count ?? 0) + 1,
+      );
+      final d = _displayTopic(w['topic']);
+      final k = topicKey(d);
+      subTopicCounts[k] = (subTopicCounts[k] ?? 0) + 1;
+      subTopicDisplay.putIfAbsent(k, () => d);
+      final agent = (w['agent'] ?? '').toString().trim();
+      if (agent.isNotEmpty && seenAgents.add(agent.toLowerCase())) {
+        agents.add(agent);
+      }
+    }
+
+    final subKeys = subTopicCounts.keys.toList()
+      ..sort((a, b) {
+        final byCount = subTopicCounts[b]!.compareTo(subTopicCounts[a]!);
+        if (byCount != 0) return byCount;
+        return subTopicDisplay[a]!.compareTo(subTopicDisplay[b]!);
+      });
+
+    clusters.add(
+      TopicWorkCluster(
+        id: id,
+        rootKey: id,
+        label: bucketLabel[id]!,
+        group: _dominantGroup(groupTotals),
+        works: sorted,
+        totalSeconds: totalSeconds,
+        subTopics: [for (final k in subKeys) subTopicDisplay[k]!],
+        agents: agents,
+      ),
+    );
+  }
+
+  if (!preserveOrder) {
+    clusters.sort((a, b) => _compareWorkRecency(a.works.first, b.works.first));
+  }
+  return clusters;
+}
+
+/// A collapsed/expandable topic cluster for Stats → By topic.
+class TopicStatCluster {
+  const TopicStatCluster({
+    required this.id,
+    required this.rootKey,
+    required this.label,
+    required this.group,
+    required this.rows,
+    required this.works,
+    required this.activeSeconds,
+    required this.share,
+  });
+
+  final String id;
+  final String rootKey;
+  final String label;
+  final String group;
+  final List<Map<String, Object?>> rows;
+  final int works;
+  final int activeSeconds;
+  final double share;
+}
+
+/// Groups Stats `by_topic` [rows] into deterministic collapsible topic clusters.
+///
+/// Normalises keys via `topicKey(row['topic_key'] ?? row['key'])` and computes
+/// `share` against [totalSeconds]/[totalWorks] when provided (so truncated topic
+/// lists do not overstate shares), falling back to summed row totals and then
+/// `works / grandWorks` when total duration is zero.
+List<TopicStatCluster> clusterTopicStats(
+  List<Map<String, Object?>> rows, {
+  Iterable<String> knownTopics = const <String>[],
+  int? totalSeconds,
+  int? totalWorks,
+}) {
+  if (rows.isEmpty) return const <TopicStatCluster>[];
+  final standaloneKnown = _standaloneKnownMap(knownTopics);
+
+  var rowSeconds = 0;
+  var rowWorks = 0;
+  final topics = <String, ({String display, int weight})>{};
+
+  for (final r in rows) {
+    final display = _displayTopic(r['key']);
+    final key = topicKey(r['topic_key'] ?? display);
+    final secs = (r['active_seconds'] as num?)?.toInt() ?? 0;
+    final w = (r['works'] as num?)?.toInt() ?? 0;
+    rowSeconds += secs;
+    rowWorks += w;
+    final prev = topics[key];
+    final weight = secs > 0 ? secs : (w > 0 ? w : 1);
+    if (prev == null || weight > prev.weight) {
+      topics[key] = (display: display, weight: (prev?.weight ?? 0) + weight);
+    } else {
+      topics[key] = (display: prev.display, weight: prev.weight + weight);
+    }
+  }
+
+  final grandSeconds = totalSeconds != null && totalSeconds >= rowSeconds
+      ? totalSeconds
+      : rowSeconds;
+  final grandWorks = totalWorks != null && totalWorks >= rowWorks
+      ? totalWorks
+      : rowWorks;
+
+  final mapping = _buildGroupClusters(topics, standaloneKnown);
+
+  final bucketRows = <String, List<Map<String, Object?>>>{};
+  final bucketLabel = <String, String>{};
+
+  for (final r in rows) {
+    final display = _displayTopic(r['key']);
+    final key = topicKey(r['topic_key'] ?? display);
+    final info = mapping[key]!;
+    final id = info.rootKey;
+    bucketRows.putIfAbsent(id, () => <Map<String, Object?>>[]).add(r);
+    bucketLabel.putIfAbsent(id, () => info.label);
+  }
+
+  final clusters = <TopicStatCluster>[];
+  for (final entry in bucketRows.entries) {
+    final id = entry.key;
+    final subRows = List<Map<String, Object?>>.from(entry.value)
+      ..sort((a, b) {
+        final sa = (a['active_seconds'] as num?)?.toInt() ?? 0;
+        final sb = (b['active_seconds'] as num?)?.toInt() ?? 0;
+        if (sb != sa) return sb.compareTo(sa);
+        final wa = (a['works'] as num?)?.toInt() ?? 0;
+        final wb = (b['works'] as num?)?.toInt() ?? 0;
+        if (wb != wa) return wb.compareTo(wa);
+        return _displayTopic(a['key']).compareTo(_displayTopic(b['key']));
+      });
+
+    var secs = 0;
+    var w = 0;
+    final groupTotals = <String, ({int secs, int count})>{};
+    for (final r in subRows) {
+      final rSecs = (r['active_seconds'] as num?)?.toInt() ?? 0;
+      final rWorks = (r['works'] as num?)?.toInt() ?? 0;
+      secs += rSecs;
+      w += rWorks;
+      final g = _normGroupId(r['group']);
+      final prevG = groupTotals[g];
+      groupTotals[g] = (
+        secs: (prevG?.secs ?? 0) + rSecs,
+        count: (prevG?.count ?? 0) + rWorks,
+      );
+    }
+    final share = grandSeconds > 0
+        ? (secs / grandSeconds).clamp(0.0, 1.0)
+        : (grandWorks > 0 ? (w / grandWorks).clamp(0.0, 1.0) : 0.0);
+
+    clusters.add(
+      TopicStatCluster(
+        id: id,
+        rootKey: id,
+        label: bucketLabel[id]!,
+        group: _dominantGroup(groupTotals),
+        rows: subRows,
+        works: w,
+        activeSeconds: secs,
+        share: share,
+      ),
+    );
+  }
+
+  clusters.sort((a, b) {
+    if (b.activeSeconds != a.activeSeconds) {
+      return b.activeSeconds.compareTo(a.activeSeconds);
+    }
+    if (b.works != a.works) return b.works.compareTo(a.works);
+    return a.id.compareTo(b.id);
+  });
+
+  return clusters;
 }

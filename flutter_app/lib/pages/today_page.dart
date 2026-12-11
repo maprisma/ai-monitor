@@ -2,19 +2,52 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
+import '../widgets/group_visuals.dart';
+import '../widgets/topic_group_card.dart';
 import '../widgets/work_card.dart';
 
-/// Today page: live running works with 1 s clock + today's finished cards.
-class TodayPage extends StatelessWidget {
+/// Today page: live running works with 1 s clock + today's finished cards grouped by topic.
+class TodayPage extends StatefulWidget {
   const TodayPage({super.key, required this.state});
 
   final AppState state;
 
   @override
+  State<TodayPage> createState() => _TodayPageState();
+}
+
+class _TodayPageState extends State<TodayPage> {
+  final Set<String> _open = <String>{};
+
+  Widget _doneCard(Map<String, Object?> w) {
+    final state = widget.state;
+    final groupId = groupIdOf(w);
+    final rawTopic = (w['topic'] ?? '').toString();
+    final topic = rawTopic.isEmpty ? defaultTopic : rawTopic;
+    return WorkCard(
+      key: ValueKey('done-${w['id']}'),
+      work: w,
+      i18n: state.i18n,
+      groupColor: Color(state.groupColorValue(groupId)),
+      groupName: state.groupName(groupId),
+      groupChoices: [
+        for (final id in state.topicGroups.ids)
+          (id, GroupLabel(state: state, id: id)),
+      ],
+      onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final i18n = state.i18n;
     final live = state.liveWorks;
     final done = state.doneToday;
+    final clusters = groupWorksByTopicCluster(
+      done,
+      preserveOrder: true,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -42,12 +75,22 @@ class TodayPage extends StatelessWidget {
           title: i18n.tr('finishedToday'),
           emptyText: i18n.tr('noFinishedToday'),
           children: [
-            for (final w in done)
-              WorkCard(
-                key: ValueKey('done-${w['id']}'),
-                work: w,
-                i18n: i18n,
-              ),
+            for (final c in clusters)
+              if (c.totalWorks == 1)
+                _doneCard(c.works.first)
+              else
+                TopicGroupCard(
+                  key: ValueKey('today-cluster-${c.id}'),
+                  cluster: c,
+                  expanded: _open.contains('today::${c.id}'),
+                  onToggle: () => setState(() {
+                    final k = 'today::${c.id}';
+                    if (!_open.add(k)) _open.remove(k);
+                  }),
+                  groupColor: Color(state.groupColorValue(c.group)),
+                  i18n: i18n,
+                  itemBuilder: _doneCard,
+                ),
           ],
         );
 

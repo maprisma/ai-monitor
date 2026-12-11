@@ -210,4 +210,129 @@ void main() {
     );
     expect(sig, '2026-12-05|w-1:active||3');
   });
+
+  group('topic clustering', () {
+    Map<String, Object?> work(
+      String id,
+      String topic, {
+      String group = 'coding',
+      String agent = 'Antigravity',
+      int secs = 60,
+      String started = '2026-12-11T10:00:00Z',
+    }) => {
+      'id': id,
+      'title': 'Task $id',
+      'topic': topic,
+      'group': group,
+      'agent': agent,
+      'active_seconds': secs,
+      'started_at': started,
+    };
+
+    test('clusters shared prefix families and suffix-absorbed topics within group', () {
+      final works = [
+        work('w1', 'Maprisma Settings', secs: 180, started: '2026-12-11T15:00:00Z'),
+        work('w2', 'Maprisma Settings Release', secs: 60, started: '2026-12-11T14:00:00Z'),
+        work('w3', 'Maprisma Screenshot', secs: 1200, started: '2026-12-11T13:00:00Z'),
+        work('w4', 'Gaming', group: 'uncategorised', secs: 60, started: '2026-12-11T16:00:00Z'),
+        work('w5', 'Linux Gaming', group: 'uncategorised', secs: 480, started: '2026-12-11T14:30:00Z'),
+        work('w6', 'Pi CLI', group: 'uncategorised', secs: 30, started: '2026-12-11T12:00:00Z'),
+        work('w7', 'Pi Review', group: 'uncategorised', secs: 60, started: '2026-12-11T11:00:00Z'),
+        work('w8', 'Research', group: 'research', secs: 300, started: '2026-12-11T09:00:00Z'),
+      ];
+
+      final clusters = groupWorksByTopicCluster(works);
+      expect(clusters.map((c) => c.label).toList(), [
+        'Gaming',
+        'Maprisma',
+        'Pi',
+        'Research',
+      ]);
+
+      final gaming = clusters[0];
+      expect(gaming.totalWorks, 2);
+      expect(gaming.totalSeconds, 540);
+      expect(gaming.works.map((w) => w['id']).toList(), ['w4', 'w5']);
+
+      final maprisma = clusters[1];
+      expect(maprisma.totalWorks, 3);
+      expect(maprisma.totalSeconds, 1440);
+      expect(maprisma.group, 'coding');
+      expect(maprisma.subTopics.length, 3);
+
+      final pi = clusters[2];
+      expect(pi.totalWorks, 2);
+      expect(pi.totalSeconds, 90);
+    });
+
+    test('generic stopwords like home do not falsely merge unrelated topics', () {
+      final works = [
+        work('w1', 'Home Assistant', group: 'home', started: '2026-12-11T10:00:00Z'),
+        work('w2', 'Home Renovation', group: 'personal', started: '2026-12-11T11:00:00Z'),
+      ];
+      final clusters = groupWorksByTopicCluster(works);
+      expect(clusters.length, 2);
+      expect(clusters.map((c) => c.label).toList(), ['Home Renovation', 'Home Assistant']);
+    });
+
+    test('project family merges even when sub-topics match different default rules', () {
+      final works = [
+        work('w1', 'Maprisma Mail', group: 'mail', secs: 120, started: '2026-12-11T10:00:00Z'),
+        work('w2', 'Maprisma Settings', group: 'system', secs: 300, started: '2026-12-11T11:00:00Z'),
+        work('w3', 'Maprisma Kit', group: 'coding', secs: 600, started: '2026-12-11T12:00:00Z'),
+      ];
+      final clusters = groupWorksByTopicCluster(works);
+      expect(clusters.length, 1);
+      expect(clusters.first.label, 'Maprisma');
+      expect(clusters.first.group, 'coding'); // dominant by active_seconds
+      expect(clusters.first.totalWorks, 3);
+    });
+
+    test('uses Unicode topicKey parity (Straße == Strasse) and tie-breaks by id desc', () {
+      final works = [
+        work('w1', 'Straße', started: '2026-12-11T10:00:00Z'),
+        work('w2', 'Strasse', started: '2026-12-11T10:00:00Z'),
+      ];
+      final clusters = groupWorksByTopicCluster(works);
+      expect(clusters.length, 1);
+      expect(clusters.first.totalWorks, 2);
+      expect(clusters.first.works.map((w) => w['id']).toList(), ['w2', 'w1']);
+    });
+
+    test('knownTopics keeps suffix-absorbed label consistent across days', () {
+      final works = [
+        work('w1', 'Linux Gaming', group: 'uncategorised', started: '2026-12-11T10:00:00Z'),
+      ];
+      final clusters = groupWorksByTopicCluster(works, knownTopics: const ['Gaming']);
+      expect(clusters.length, 1);
+      expect(clusters.first.label, 'Gaming');
+    });
+
+    test('clusterTopicStats aggregates Maprisma family and handles zero-duration fallback', () {
+      final rows = <Map<String, Object?>>[
+        {'key': 'Maprisma', 'group': 'coding', 'works': 79, 'active_seconds': 77760},
+        {'key': 'Maprisma Kit', 'group': 'coding', 'works': 31, 'active_seconds': 23940},
+        {'key': 'Maprisma kits', 'group': 'coding', 'works': 3, 'active_seconds': 2400},
+        {'key': 'AI Monitor', 'group': 'coding', 'works': 32, 'active_seconds': 18480},
+      ];
+      final clusters = clusterTopicStats(rows);
+      expect(clusters.length, 2);
+      expect(clusters.first.label, 'Maprisma');
+      expect(clusters.first.works, 113);
+      expect(clusters.first.activeSeconds, 104100);
+      expect(clusters.first.rows.length, 3);
+      expect(clusters.first.share, closeTo(104100 / (104100 + 18480), 0.0001));
+
+      // Zero-duration fallback uses works / grandWorks
+      final zeroRows = <Map<String, Object?>>[
+        {'key': 'Maprisma Settings', 'works': 3, 'active_seconds': 0},
+        {'key': 'Maprisma Mail', 'works': 1, 'active_seconds': 0},
+        {'key': 'Research', 'works': 4, 'active_seconds': 0},
+      ];
+      final zeroClusters = clusterTopicStats(zeroRows);
+      expect(zeroClusters.length, 2);
+      expect(zeroClusters[0].share, closeTo(0.5, 0.0001));
+      expect(zeroClusters[1].share, closeTo(0.5, 0.0001));
+    });
+  });
 }

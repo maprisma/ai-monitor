@@ -4,6 +4,7 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
 import '../widgets/group_visuals.dart';
+import '../widgets/topic_group_card.dart';
 import '../widgets/work_card.dart';
 
 /// History page: span/topic/agent filters, per-day 2-lane timeline bars,
@@ -196,6 +197,7 @@ class HistoryPage extends StatelessWidget {
               else
                 for (final dayEntry in days) ...[
                   _DayHistorySection(
+                    key: ValueKey('day-${dayEntry['day']}'),
                     dayEntry: dayEntry,
                     nowMs: state.nowMs,
                     wide: wide,
@@ -211,8 +213,9 @@ class HistoryPage extends StatelessWidget {
   }
 }
 
-class _DayHistorySection extends StatelessWidget {
+class _DayHistorySection extends StatefulWidget {
   const _DayHistorySection({
+    super.key,
     required this.dayEntry,
     required this.nowMs,
     required this.wide,
@@ -225,15 +228,107 @@ class _DayHistorySection extends StatelessWidget {
   final AppState state;
 
   @override
+  State<_DayHistorySection> createState() => _DayHistorySectionState();
+}
+
+class _DayHistorySectionState extends State<_DayHistorySection> {
+  final Set<String> _open = <String>{};
+
+  Widget _card(Map<String, Object?> w) {
+    final state = widget.state;
+    final groupId = groupIdOf(w);
+    final rawTopic = (w['topic'] ?? '').toString();
+    final topic = rawTopic.isEmpty ? defaultTopic : rawTopic;
+    return WorkCard(
+      key: ValueKey('hist-${w['id']}'),
+      work: w,
+      i18n: state.i18n,
+      groupColor: Color(state.groupColorValue(groupId)),
+      groupName: state.groupName(groupId),
+      groupChoices: [
+        for (final id in state.topicGroups.ids)
+          (id, GroupLabel(state: state, id: id)),
+      ],
+      onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
+    );
+  }
+
+  Widget _singletonRun(List<Map<String, Object?>> run) {
+    if (widget.wide && run.length > 1) {
+      return LayoutBuilder(
+        builder: (context, box) {
+          final cardWidth = ((box.maxWidth - 10) / 2).clamp(200.0, double.infinity);
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final w in run)
+                SizedBox(
+                  width: cardWidth,
+                  child: _card(w),
+                ),
+            ],
+          );
+        },
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < run.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          _card(run[i]),
+        ],
+      ],
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final day = (dayEntry['day'] ?? '').toString();
-    final works = (dayEntry['works'] as List? ?? const []).cast<Map<String, Object?>>();
-    final blocks = computeDayBlocks(works, day, nowMs, splitLanes: true);
+    final state = widget.state;
+    final day = (widget.dayEntry['day'] ?? '').toString();
+    final works = (widget.dayEntry['works'] as List? ?? const []).cast<Map<String, Object?>>();
+    final blocks = computeDayBlocks(works, day, widget.nowMs, splitLanes: true);
     final totalSecs = works.fold<int>(
       0,
       (sum, w) => sum + ((w['active_seconds'] as num?)?.toInt() ?? 0),
     );
+    final clusters = groupWorksByTopicCluster(works);
     final scheme = Theme.of(context).colorScheme;
+
+    // Build chronological segments: full-width TopicGroupCards for multi-task
+    // clusters, and grouped runs of consecutive singletons for 2-column Wrap.
+    final segments = <Widget>[];
+    final pendingSingletons = <Map<String, Object?>>[];
+    void flushSingletons() {
+      if (pendingSingletons.isEmpty) return;
+      segments.add(_singletonRun(List<Map<String, Object?>>.from(pendingSingletons)));
+      pendingSingletons.clear();
+    }
+
+    for (final c in clusters) {
+      if (c.totalWorks == 1) {
+        pendingSingletons.add(c.works.first);
+      } else {
+        flushSingletons();
+        final openKey = '$day::${c.id}';
+        segments.add(
+          TopicGroupCard(
+            key: ValueKey('hist-cluster-$openKey'),
+            cluster: c,
+            expanded: _open.contains(openKey),
+            onToggle: () => setState(() {
+              if (!_open.add(openKey)) _open.remove(openKey);
+            }),
+            groupColor: Color(state.groupColorValue(c.group)),
+            i18n: state.i18n,
+            twoColumns: widget.wide,
+            itemBuilder: _card,
+          ),
+        );
+      }
+    }
+    flushSingletons();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -266,49 +361,11 @@ class _DayHistorySection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (wide && works.length > 1)
-          LayoutBuilder(
-            builder: (context, box) {
-              final cardWidth = (box.maxWidth - 10) / 2;
-              return Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  for (final w in works)
-                    SizedBox(
-                      width: cardWidth,
-                      child: _card(w),
-                    ),
-                ],
-              );
-            },
-          )
-        else
-          for (var i = 0; i < works.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            _card(works[i]),
-          ],
+        for (var i = 0; i < segments.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          segments[i],
+        ],
       ],
-    );
-  }
-}
-
-extension on _DayHistorySection {
-  Widget _card(Map<String, Object?> w) {
-    final groupId = groupIdOf(w);
-    final rawTopic = (w['topic'] ?? '').toString();
-    final topic = rawTopic.isEmpty ? defaultTopic : rawTopic;
-    return WorkCard(
-      key: ValueKey('hist-${w['id']}'),
-      work: w,
-      i18n: state.i18n,
-      groupColor: Color(state.groupColorValue(groupId)),
-      groupName: state.groupName(groupId),
-      groupChoices: [
-        for (final id in state.topicGroups.ids)
-          (id, GroupLabel(state: state, id: id)),
-      ],
-      onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
     );
   }
 }
