@@ -9,13 +9,40 @@ import '../widgets/work_card.dart';
 
 /// History page: span/topic/agent filters, per-day 2-lane timeline bars,
 /// Copy as text (Clipboard API), and Save as Markdown.
-class HistoryPage extends StatelessWidget {
+class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key, required this.state});
 
   final AppState state;
 
   @override
+  State<HistoryPage> createState() => _HistoryPageState();
+}
+
+class _HistoryPageState extends State<HistoryPage> {
+  late final TextEditingController _search = TextEditingController(
+    text: widget.state.historyQuery,
+  );
+
+  @override
+  void didUpdateWidget(covariant HistoryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.state.historyQuery != _search.text) {
+      _search.value = TextEditingValue(
+        text: widget.state.historyQuery,
+        selection: TextSelection.collapsed(offset: widget.state.historyQuery.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final i18n = state.i18n;
     final scheme = Theme.of(context).colorScheme;
     final days = state.historyDaysData;
@@ -28,6 +55,31 @@ class HistoryPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              TextField(
+                key: const ValueKey('history-search'),
+                controller: _search,
+                maxLength: fieldCaps['query'],
+                decoration: InputDecoration(
+                  isDense: true,
+                  counterText: '',
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  hintText: i18n.tr('searchPlaceholder'),
+                  border: const OutlineInputBorder(),
+                  suffixIcon: state.historyQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          key: const ValueKey('history-search-clear'),
+                          tooltip: i18n.tr('searchClear'),
+                          icon: const Icon(Icons.close, size: 16),
+                          onPressed: () {
+                            _search.clear();
+                            state.setHistoryFilters(clearQuery: true);
+                          },
+                        ),
+                ),
+                onChanged: (v) => state.setHistoryFilters(query: v),
+              ),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -144,15 +196,16 @@ class HistoryPage extends StatelessWidget {
                       label: Text(i18n.tr('save')),
                     ),
                   ),
-                  Tooltip(
-                    message: i18n.tr('saveCsvTip'),
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('history-save-csv'),
-                      onPressed: state.exportHistoryCsv,
-                      icon: const Icon(Icons.table_chart_outlined, size: 16),
-                      label: Text(i18n.tr('saveCsv')),
+                  if (state.isDeveloperMode)
+                    Tooltip(
+                      message: i18n.tr('saveCsvTip'),
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('history-save-csv'),
+                        onPressed: state.exportHistoryCsv,
+                        icon: const Icon(Icons.table_chart_outlined, size: 16),
+                        label: Text(i18n.tr('saveCsv')),
+                      ),
                     ),
-                  ),
                 ],
               ),
               if (state.uncategorisedTopics.isNotEmpty && !state.sortOpen) ...[
@@ -243,6 +296,7 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
       key: ValueKey('hist-${w['id']}'),
       work: w,
       i18n: state.i18n,
+      developerMode: state.isDeveloperMode,
       groupColor: Color(state.groupColorValue(groupId)),
       groupName: state.groupName(groupId),
       groupChoices: [

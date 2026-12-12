@@ -84,7 +84,7 @@ class MonitorSettingsPage extends StatelessWidget {
               ),
             ),
           ),
-        // General: Language & F12 screenshot shortcut (off by default)
+        // General: Language, Experience mode, & F12 screenshot shortcut (off by default)
         SettingsSection(
           title: i18n.tr('generalSection'),
           children: [
@@ -94,6 +94,19 @@ class MonitorSettingsPage extends StatelessWidget {
               value: i18n.languageSetting,
               choices: langChoices,
               onChanged: state.setLanguage,
+            ),
+            SettingsChoice<String>(
+              key: const ValueKey('settings-experience-mode'),
+              title: i18n.tr('setMode'),
+              description: state.isDeveloperMode
+                  ? i18n.tr('modeDeveloperHint')
+                  : i18n.tr('modeEverydayHint'),
+              value: state.experienceMode,
+              choices: [
+                ('everyday', i18n.tr('modeEveryday')),
+                ('developer', i18n.tr('modeDeveloper')),
+              ],
+              onChanged: configBlocked ? null : state.setExperienceMode,
             ),
             SettingsToggle(
               key: const ValueKey('settings-screenshot-key'),

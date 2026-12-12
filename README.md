@@ -1,9 +1,9 @@
-# Maprisma AI Monitor
+# Maprisma AI Journal
 
-A standalone Linux desktop app that keeps a simple, readable diary of the work
-your AI assistants do for you: writing and editing texts, research, planning,
-learning, translating, emails, spreadsheets, home automation, pictures, websites,
-and coding.
+A standalone Linux desktop app (formerly *Maprisma AI Monitor*) that keeps a
+simple, readable diary of the work your AI assistants do for you: writing and
+editing texts, research, planning, learning, translating, emails, spreadsheets,
+home automation, pictures, websites, and coding.
 
 Works across **COSMIC**, **KDE Plasma**, **Hyprland / Omarchy**, and other
 Linux desktops, following your desktop palette, fonts, corners, and shared
@@ -12,17 +12,31 @@ Maprisma window style (`~/.config/maprisma/windows.json`).
 **Made for everyone, not only developers.** You do not need to know what an MCP
 server is or edit any settings files by hand:
 
-- **Connect by dragging.** Drag an agent onto AI Monitor in the middle of the
-  Map. AI Monitor updates that agent's settings safely, saves a one-time backup
+- **Everyday & Developer modes.** **Everyday** mode (default) keeps Today,
+  History, and Stats clean and approachable—hiding token counts, cost details,
+  regex rule complexity, the Group × Agent matrix, CSV export, and Git badges.
+  Switch to **Developer** mode in **Settings → Experience mode** (`ui_mode` in
+  `~/.config/ai-monitor/config.json`) to reveal tokens, costs, CSV export,
+  regex rules, Group × Agent stats, and optional Git/GitHub repository context.
+- **Quick note for browser AIs.** Use **+ Quick note** on **Today** to log a
+  task from ChatGPT Web, Claude Web, Gemini Web, or any quick note in seconds.
+- **Instant History search.** Search across titles, topics, summaries,
+  highlights, assistants, and repository names in both modes.
+- **Copy for another AI.** Every finished task card has a **Copy for another AI**
+  action that copies a clean plain-language handoff recap (including repo,
+  branch, and commit range in Developer mode) so you can continue the work in
+  another assistant.
+- **Connect by dragging.** Drag an agent onto AI Journal in the middle of the
+  Map. AI Journal updates that agent's settings safely, saves a one-time backup
   (`<file>.ai-monitor.bak`), and **Undo** puts it back.
 - **Plain words.** Every finished task comes back as a short note: what was
   done, a summary, highlights, and how long it took. No code, no diffs.
 - **Choose what is recorded.** In **Settings → Topics**, switch any topic off
-  and AI Monitor stores nothing about it from then on.
+  and AI Journal stores nothing about it from then on.
 - **Topic groups.** Topics are gathered into groups such as *Vibe coding*,
   *Mail & Office* or *Smart home* for History, Stats and exports (see
   [Topic groups](#topic-groups)).
-- **Works alongside the Omarchy bar widget.** Maprisma AI Monitor shares the
+- **Works alongside the Omarchy bar widget.** Maprisma AI Journal shares the
   same SQLite work log (`~/.local/share/ai-monitor/ai-monitor.sqlite3`) and
   settings (`~/.config/ai-monitor/config.json`) with
   [omarchy-ai-monitor](https://github.com/uBruckhaus/omarchy-ai-monitor) and
@@ -33,8 +47,8 @@ server is or edit any settings files by hand:
 
 ## Getting started in 3 steps
 
-1. Open **Maprisma AI Monitor** and go to the **Map** tab.
-2. Drag your AI agent onto AI Monitor in the middle (or click the agent and
+1. Open **Maprisma AI Journal** and go to the **Map** tab.
+2. Drag your AI agent onto AI Journal in the middle (or click the agent and
    press **Connect**; Codex and Goose show copy-and-paste guides instead).
    Close the agent and start it again so it notices the change.
 3. Work as usual. When the agent finishes a task, it writes a short note, and
@@ -56,6 +70,9 @@ Supported agents:
   - `input_tokens`, `output_tokens`, `cost_usd` (only when reported by the agent)
   - `billing` and `billing_plan` (payment type snapshot copied from your
     Settings when the task starts)
+  - Optional Developer mode Git/GitHub context (schema v4): `repo_name`,
+    `repo_branch`, `git_base_sha`, `git_head_sha` (validated 7–40 hex chars),
+    and `github_url` (validated `https://` GitHub, GitLab, or Codeberg URL)
 - **Secret redaction:** Text matching common secret shapes (PEM private keys,
   URL credentials, Bearer tokens, `sk-…`, `ghp_…`/`github_pat_…`, `AIza…`,
   `xox?-…`, `AKIA…`/`ASIA…`, `hf_…`, JWTs, and long tokens/passwords after
@@ -63,7 +80,7 @@ Supported agents:
   before anything is stored.
 - **Settings:**
   - Work-log settings shared with the Omarchy plugin:
-    `~/.config/ai-monitor/config.json` (`retention_days`, `billing`,
+    `~/.config/ai-monitor/config.json` (`ui_mode`, `retention_days`, `billing`,
     `muted_topics`, `agents_read_history`, `topic_groups`; `0600`, atomic
     writes; a damaged or unsafe file is never overwritten).
   - App window preferences (language, saved window size):

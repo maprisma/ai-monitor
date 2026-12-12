@@ -28,6 +28,10 @@ const Map<String, int> fieldCaps = {
   'client': 120,
   'language': 35,
   'query': 200,
+  'repo_name': 120,
+  'repo_branch': 120,
+  'git_sha': 40,
+  'github_url': 300,
 };
 
 final RegExp _newlinesRe = RegExp('(?:\r\n|[\r\x0b\x0c\x85\u2028\u2029])');
@@ -339,3 +343,26 @@ String mdInline(Object? text, {int cap = 2000}) =>
 /// Collapse all runs of Unicode/ASCII whitespace to single ASCII spaces and trim.
 String collapseSpaces(String text) =>
     text.trim().split(RegExp(r'\s+')).where((s) => s.isNotEmpty).join(' ');
+
+final RegExp _gitShaRe = RegExp(r'^[0-9a-fA-F]{7,40}$');
+final RegExp _repoUrlRe = RegExp(
+  r'^https://(?:github\.com|gitlab\.com|codeberg\.org)/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]{1,220}$',
+);
+
+/// Return a validated lowercase git hex SHA (7-40 chars) or `null`.
+String? cleanGitSha(Object? value) {
+  if (value is! String) return null;
+  final s = value.trim();
+  if (!_gitShaRe.hasMatch(s)) return null;
+  return s.toLowerCase();
+}
+
+/// Return a validated `https://` GitHub/GitLab/Codeberg URL (no `..`, no secrets) or `null`.
+String? cleanRepoUrl(Object? value) {
+  if (value is! String) return null;
+  final s = value.trim();
+  if (s.length > fieldCaps['github_url']! || s.contains('..')) return null;
+  if (!_repoUrlRe.hasMatch(s)) return null;
+  if (redactSecrets(s) != s) return null;
+  return s;
+}

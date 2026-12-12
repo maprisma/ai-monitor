@@ -25,6 +25,7 @@ import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
 import 'app_state.dart';
 import 'desktop_look.dart';
 import 'i18n.dart';
+import 'pages/analyze_page.dart';
 import 'pages/help_page.dart';
 import 'pages/history_page.dart';
 import 'pages/map_page.dart';
@@ -322,8 +323,8 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   }
 }
 
-/// Main shell with top tab bar (Map, Today, History, Stats), Refresh, Help (ⓘ),
-/// Settings (⚙), and keyboard shortcuts (`1`–`4`, `?`, `Backspace`, `F12`).
+/// Main shell with top tab bar (Map, Today, History, Stats, Analyze), Refresh,
+/// Help (ⓘ), Settings (⚙), and keyboard shortcuts (`1`–`5`, `?`, `Backspace`, `F12`).
 class AiMonitorShell extends StatefulWidget {
   const AiMonitorShell({
     super.key,
@@ -386,6 +387,9 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
         case '4':
           widget.state.setTab(MonitorTab.stats);
           return KeyEventResult.handled;
+        case '5':
+          widget.state.setTab(MonitorTab.analyze);
+          return KeyEventResult.handled;
       }
     }
     return KeyEventResult.ignored;
@@ -412,6 +416,7 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
             MonitorTab.today => TodayPage(state: s),
             MonitorTab.history => HistoryPage(state: s),
             MonitorTab.stats => StatsPage(state: s),
+            MonitorTab.analyze => AnalyzePage(state: s),
           };
         }
 
@@ -438,17 +443,30 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
                                 : scheme.outlineVariant,
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
+                        if (MediaQuery.sizeOf(context).width >= 680) ...[
+                          Text(
+                            appDisplayName,
+                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                        ],
                         Expanded(
                           child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: SegmentedButton<MonitorTab>(
                               showSelectedIcon: false,
+                              style: const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                              ),
                               segments: [
                                 ButtonSegment(value: MonitorTab.map, label: Text(i18n.tr('tabMap'))),
                                 ButtonSegment(value: MonitorTab.today, label: Text(i18n.tr('tabToday'))),
                                 ButtonSegment(value: MonitorTab.history, label: Text(i18n.tr('tabHistory'))),
                                 ButtonSegment(value: MonitorTab.stats, label: Text(i18n.tr('tabStats'))),
+                                ButtonSegment(value: MonitorTab.analyze, label: Text(i18n.tr('tabAnalyze'))),
                               ],
                               selected: {s.tab},
                               onSelectionChanged: (sel) => s.setTab(sel.first),

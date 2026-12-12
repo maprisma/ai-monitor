@@ -50,12 +50,12 @@ class StatsPage extends StatelessWidget {
             label: i18n.tr('kpiTime'),
             value: i18n.formatDuration(activeSeconds),
           ),
-          if (inTok != null || outTok != null)
+          if (state.isDeveloperMode && (inTok != null || outTok != null))
             _KpiCard(
               label: i18n.tr('kpiTokens'),
               value: '${inTok ?? 0} in / ${outTok ?? 0} out',
             ),
-          if (costUsd != null)
+          if (state.isDeveloperMode && costUsd != null)
             _KpiCard(
               label: i18n.tr('kpiCost'),
               value: '\$${costUsd.toStringAsFixed(2)}',
@@ -88,6 +88,7 @@ class StatsPage extends StatelessWidget {
           title: i18n.tr('byBilling'),
           rows: byBilling,
           i18n: i18n,
+          developerMode: state.isDeveloperMode,
         );
 
         return SingleChildScrollView(
@@ -248,8 +249,10 @@ class StatsPage extends StatelessWidget {
                   const SizedBox(height: 12),
                   trendCard,
                 ],
-                const SizedBox(height: 12),
-                groupAgentCard,
+                if (state.isDeveloperMode) ...[
+                  const SizedBox(height: 12),
+                  groupAgentCard,
+                ],
                 const SizedBox(height: 12),
                 billingCard,
               ],
@@ -670,11 +673,13 @@ class _BillingBreakdownCard extends StatelessWidget {
     required this.title,
     required this.rows,
     required this.i18n,
+    required this.developerMode,
   });
 
   final String title;
   final List<Map<String, Object?>> rows;
   final AiMonitorI18n i18n;
+  final bool developerMode;
 
   String _label(Map<String, Object?> row) {
     final key = (row['key'] ?? 'unset').toString();
@@ -687,7 +692,7 @@ class _BillingBreakdownCard extends StatelessWidget {
       'subscription' => (plan != null && plan.isNotEmpty)
           ? i18n.tr('billLineSubPlan', [dur, plan])
           : i18n.tr('billLineSub', [dur]),
-      'per_use' => cost != null
+      'per_use' => (developerMode && cost != null)
           ? i18n.tr('billLinePerUseCost', [dur, cost])
           : i18n.tr('billLinePerUse', [dur]),
       'local' => i18n.tr('billLineLocal', [dur]),

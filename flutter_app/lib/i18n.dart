@@ -80,6 +80,100 @@ class AiMonitorI18n {
     'highlights': 'moreDetails',
   };
 
+  /// English fallbacks for keys added ahead of the next `tools/gen-translations` run.
+  static const Map<String, String> _fallbackEn = {
+    'appTitle': 'AI Journal',
+    'setMode': 'Experience mode',
+    'modeEveryday': 'Everyday',
+    'modeDeveloper': 'Developer',
+    'modeEverydayHint':
+        'Simple, plain-language journal for daily AI tasks. Hides tokens, regex rules, and Git details.',
+    'modeDeveloperHint':
+        'Full developer view with tokens, costs, CSV export, custom rules, and Git/GitHub repository context.',
+    'searchPlaceholder': 'Search notes, topics, assistants…',
+    'searchClear': 'Clear search',
+    'quickLogBtn': '+ Quick note',
+    'quickLogTitle': 'Log a quick note',
+    'quickLogHint':
+        'Save a task from ChatGPT, Claude, Gemini in the browser, or any quick note.',
+    'quickLogTitlePh': 'What did the AI help with? (e.g. Plan summer trip)',
+    'quickLogSummaryPh': 'Short note or takeaway (optional)',
+    'quickLogTopicPh': 'Topic (e.g. Travel, Writing, Home)',
+    'quickLogAgentPh': 'Assistant (e.g. ChatGPT Web, Claude Web)',
+    'quickLogMins': 'Minutes',
+    'quickLogSave': 'Save note',
+    'quickLogSaved': 'Saved to your AI Journal.',
+    'quickLogCancel': 'Cancel',
+    'copyForAi': 'Copy for another AI',
+    'copyForAiTip':
+        'Copy a clean recap of this task so you can continue it in another AI chat',
+    'copiedForAi': 'Copied recap for another AI',
+    'welcomeTitle': 'Welcome to AI Journal',
+    'welcomeBody':
+        'Keep a simple, private diary of everything your AI assistants finish for you — in plain words.',
+    'welcomeConnectAll': 'Connect detected assistants',
+    'welcomeOpenMap': 'Open Map',
+    'gitRepo': 'Repository',
+    'gitOpenGithub': 'Open on GitHub',
+    'gitCommits': 'Commits',
+    // Analyze tab
+    'tabAnalyze': 'Analyze',
+    'analyzeIntro':
+        'See what your AI assistants load into every chat — Rules, Skills, and MCP tools — and how much context space they use.',
+    'analyzeRefresh': 'Refresh scan',
+    'analyzeLoading': 'Scanning your AI setup…',
+    'analyzeEmpty':
+        'No rules, skills, or MCP servers were found in your home folder yet.',
+    'analyzeRulesTitle': 'Rules',
+    'analyzeRulesWhat': 'Always read on every message',
+    'analyzeSkillsTitle': 'Skills',
+    'analyzeSkillsWhat':
+        'Short summary always loaded · full guide only when needed',
+    'analyzeMcpsTitle': 'MCP tools',
+    'analyzeMcpsWhat': 'Live tools plugged into your assistant',
+    'analyzeWeightTitle': 'Startup context per assistant',
+    'analyzeWeightNote':
+        'Estimated tokens loaded before your first message (Rules + Skill summaries + ~1,500 per MCP).',
+    'analyzeLevelLight': 'Light',
+    'analyzeLevelModerate': 'Moderate',
+    'analyzeLevelHeavy': 'Heavy',
+    'analyzeTipsTitle': 'Health tips',
+    'analyzeAlwaysTokens': '~{0} tok always',
+    'analyzeOnDemandTokens': '~{0} tok when used',
+    'analyzeMcpLocal': 'Local',
+    'analyzeMcpRemote': 'Remote',
+    'analyzeMcpMissing': 'Command not found',
+    'analyzeMcpEnvKeys': 'Env keys: {0}',
+    'analyzeInside': 'Inside:',
+    'analyzeMapHint':
+        'AI Journal only inspects your setup read-only. Want to manage or edit skills & MCPs visually? Try AI Agents Map.',
+  };
+
+  /// English plural fallbacks ahead of the next `tools/gen-translations` run.
+  static const Map<String, List<String>> _fallbackPluralsEn = {
+    'analyzeTipMissingMcp': [
+      '1 MCP server points to a missing command',
+      '{0} MCP servers point to missing commands',
+    ],
+    'analyzeTipLargeRules': [
+      '1 rules file is over 200 lines — move occasional guides into a Skill',
+      '{0} rules files are over 200 lines — move occasional guides into Skills',
+    ],
+    'analyzeTipLongSkill': [
+      '1 skill has a long description (always loaded on every chat)',
+      '{0} skills have long descriptions (always loaded on every chat)',
+    ],
+    'analyzeTipDupSkills': [
+      '1 skill name appears in more than one folder',
+      '{0} skill names appear in more than one folder',
+    ],
+    'analyzeTipHeavy': [
+      '1 assistant has a heavy startup context',
+      '{0} assistants have a heavy startup context',
+    ],
+    'analyzeLinesN': ['1 line', '{0} lines'],
+  };
+
   String _resolveKey(String key) => _keyAliases[key] ?? key;
 
   /// Translate a single-form string key in the active language.
@@ -89,15 +183,21 @@ class AiMonitorI18n {
     final template =
         aiMonitorTranslations[lang]?[resolved] ??
         aiMonitorTranslations['en']?[resolved] ??
+        _fallbackEn[resolved] ??
         key;
     return args.isEmpty ? template : formatTemplate(template, args);
   }
+
+  /// Alias for [tr].
+  String t(String key, [List<Object?> args = const []]) => tr(key, args);
 
   /// Translate a plural string key in the active language (including 3-form Polish CLDR).
   String trn(String key, int n, [List<Object?>? args]) {
     final lang = effectiveLanguage;
     final forms =
-        aiMonitorPlurals[lang]?[key] ?? aiMonitorPlurals['en']?[key];
+        aiMonitorPlurals[lang]?[key] ??
+        aiMonitorPlurals['en']?[key] ??
+        _fallbackPluralsEn[key];
     if (forms == null || forms.isEmpty) return tr(key, args ?? [n]);
     final abs = n.abs();
     final int index;

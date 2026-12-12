@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../i18n.dart';
@@ -15,6 +19,8 @@ class WorkCard extends StatefulWidget {
     required this.i18n,
     this.liveSecondsOverride,
     this.initiallyExpanded = false,
+    this.developerMode = false,
+    this.onOpenUrl,
     this.groupColor,
     this.groupName,
     this.groupChoices = const [],
@@ -25,6 +31,8 @@ class WorkCard extends StatefulWidget {
   final AiMonitorI18n i18n;
   final int? liveSecondsOverride;
   final bool initiallyExpanded;
+  final bool developerMode;
+  final Future<void> Function(String url)? onOpenUrl;
 
   /// Colour and name of the work's topic group (task 07); the topic chip shows them.
   final Color? groupColor;
@@ -42,6 +50,36 @@ class WorkCard extends StatefulWidget {
 
 class _WorkCardState extends State<WorkCard> {
   late bool _expanded = widget.initiallyExpanded;
+
+  Future<void> _openGithubUrl(BuildContext context, String url) async {
+    final safeUrl = cleanRepoUrl(url);
+    if (safeUrl == null) return;
+    try {
+      final opener = widget.onOpenUrl;
+      if (opener != null) {
+        await opener(safeUrl);
+        return;
+      }
+      final result = await Process.run('xdg-open', [safeUrl]);
+      if (result.exitCode != 0 && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('${widget.i18n.tr('gitOpenGithub')}: could not open link.'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } on Object {
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('${widget.i18n.tr('gitOpenGithub')}: could not open link.'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
 
   String? _outcomeBadge() {
     final status = widget.work['status']?.toString();
@@ -75,6 +113,19 @@ class _WorkCardState extends State<WorkCard> {
     final agentColor = Color(agentColorValue(agent));
     final badge = _outcomeBadge();
     final hasDetails = (summary != null && summary.isNotEmpty) || highlights.isNotEmpty;
+    final repoName = (widget.work['repo_name'] ?? '').toString().trim();
+    final repoBranch = (widget.work['repo_branch'] ?? '').toString().trim();
+    final commitRange = formatCommitRange(
+      widget.work['git_base_sha'],
+      widget.work['git_head_sha'],
+    );
+    final githubUrl = cleanRepoUrl(widget.work['github_url']);
+    final showDevContext =
+        widget.developerMode &&
+        (repoName.isNotEmpty ||
+            repoBranch.isNotEmpty ||
+            commitRange != null ||
+            githubUrl != null);
 
     return Card(
       child: InkWell(
@@ -131,6 +182,35 @@ class _WorkCardState extends State<WorkCard> {
                       label: badge,
                       color: scheme.secondaryContainer,
                     ),
+                  if (showDevContext && (repoName.isNotEmpty || repoBranch.isNotEmpty))
+                    _ChipTag(
+                      key: ValueKey('dev-repo-${widget.work['id']}'),
+                      label: repoName.isNotEmpty && repoBranch.isNotEmpty
+                          ? '$repoName · $repoBranch'
+                          : (repoName.isNotEmpty ? repoName : repoBranch),
+                      color: scheme.tertiaryContainer.withValues(alpha: 0.7),
+                      textColor: scheme.onTertiaryContainer,
+                    ),
+                  if (showDevContext && commitRange != null)
+                    _ChipTag(
+                      key: ValueKey('dev-commits-${widget.work['id']}'),
+                      label: commitRange,
+                      color: scheme.surfaceContainerHighest,
+                    ),
+                  if (showDevContext && githubUrl != null)
+                    Tooltip(
+                      message: '${widget.i18n.tr('gitOpenGithub')}: $githubUrl',
+                      child: InkWell(
+                        key: ValueKey('dev-github-${widget.work['id']}'),
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => unawaited(_openGithubUrl(context, githubUrl)),
+                        child: _ChipTag(
+                          label: widget.i18n.tr('gitOpenGithub'),
+                          color: scheme.primaryContainer.withValues(alpha: 0.75),
+                          textColor: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
                 ],
               ),
               if (summary != null && summary.isNotEmpty) ...[
@@ -163,6 +243,43 @@ class _WorkCardState extends State<WorkCard> {
                       ],
                     ),
                   ),
+              ],
+              if (!isLive) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Tooltip(
+                    message: widget.i18n.tr('copyForAiTip'),
+                    child: TextButton.icon(
+                      key: ValueKey('copy-for-ai-${widget.work['id']}'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        final text = formatWorkForAiHandoff(
+                          widget.work,
+                          developerMode: widget.developerMode,
+                          formatDuration: widget.i18n.formatDuration,
+                        );
+                        unawaited(Clipboard.setData(ClipboardData(text: text)));
+                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                          SnackBar(
+                            content: Text(widget.i18n.tr('copiedForAi')),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                      label: Text(
+                        widget.i18n.tr('copyForAi'),
+                        style: textTheme.labelSmall,
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ],
           ),
@@ -230,6 +347,7 @@ extension on _WorkCardState {
 
 class _ChipTag extends StatelessWidget {
   const _ChipTag({
+    super.key,
     required this.label,
     required this.color,
     this.textColor,

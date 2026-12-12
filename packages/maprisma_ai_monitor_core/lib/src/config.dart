@@ -29,6 +29,8 @@ const int configMaxBytes = 64 * 1024;
 const int defaultRetentionDays = 365;
 const int maxRetentionDays = 36500;
 const List<int?> retentionChoices = <int?>[30, 90, 365, null];
+const List<String> uiModes = <String>['everyday', 'developer'];
+const String defaultUiMode = 'everyday';
 
 /// Readable reason why `config.json` could not be saved.
 class SettingsError implements Exception {
@@ -167,6 +169,26 @@ bool agentsReadHistory({
             )
           : null);
   return cfg != null && identical(cfg['agents_read_history'], true);
+}
+
+/// Configured UI experience mode (`"everyday"` or `"developer"`, default `"everyday"`).
+String uiMode({
+  Map<String, Object?>? config,
+  bool readDisk = true,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final cfg = config ??
+      (readDisk
+          ? readConfig(
+              configPath: configPath,
+              environment: environment,
+              expectedUid: expectedUid,
+            )
+          : null);
+  final raw = cfg?['ui_mode'];
+  return raw == 'developer' ? 'developer' : defaultUiMode;
 }
 
 /// Payment type and optional subscription plan for [agent], or `(type: null, plan: null)`.
@@ -434,6 +456,24 @@ String writeAgentsReadHistory(
   environment: environment,
   expectedUid: expectedUid,
 );
+
+/// Set `ui_mode` (`"everyday"` or `"developer"`).
+String writeUiMode(
+  String mode, {
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  if (!uiModes.contains(mode)) {
+    throw SettingsError('Experience mode must be "everyday" or "developer".');
+  }
+  return writeConfig(
+    (data) => data['ui_mode'] = mode,
+    configPath: configPath,
+    environment: environment,
+    expectedUid: expectedUid,
+  );
+}
 
 /// Set or remove an agent's payment type in `config.json["billing"]`.
 String writeBilling(

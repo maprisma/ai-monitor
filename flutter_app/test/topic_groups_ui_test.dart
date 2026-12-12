@@ -90,6 +90,7 @@ void main() {
     writeRetentionDays(90, environment: env);
     final state = makeState();
     addTearDown(state.dispose);
+    state.setExperienceMode('developer');
     await pumpApp(tester, state);
     state.openSettings();
     await tester.pumpAndSettle();
@@ -153,6 +154,7 @@ void main() {
     writeMutedTopic('Secret', mute: true, environment: env);
     final state = makeState();
     addTearDown(state.dispose);
+    state.setExperienceMode('developer');
     await pumpApp(tester, state);
     state.openSettings();
     await tester.pumpAndSettle();
@@ -229,7 +231,8 @@ void main() {
     expect(state.topicGroups.byId('media')!.topics, ['website']);
     expect(find.text('Fix the site'), findsNothing);
 
-    // CSV with the view's filters
+    // CSV with the view's filters (Developer mode)
+    state.setExperienceMode('developer');
     state.setHistoryFilters(group: 'media');
     await tester.pumpAndSettle();
     await tapKey(tester, 'history-save-csv');
@@ -246,6 +249,7 @@ void main() {
     seed();
     final state = makeState();
     addTearDown(state.dispose);
+    state.setExperienceMode('developer');
     await pumpApp(tester, state);
     state.setTab(MonitorTab.stats);
     await tester.pumpAndSettle();

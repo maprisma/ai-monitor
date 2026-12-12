@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart';
 
 import '../app_state.dart';
+import '../window.dart';
 
 /// Built-in 8-language Help page for non-technical users: 3-step start,
 /// what is recorded, privacy/topics/read-back, numbers/billing, pages,
@@ -25,6 +26,10 @@ class MonitorHelpPage extends StatelessWidget {
         ),
       ],
       children: [
+        _HelpCard(
+          title: appDisplayName,
+          paragraphs: [i18n.tr('welcomeBody')],
+        ),
         _HelpCard(
           title: i18n.tr('helpWhatTitle'),
           paragraphs: [i18n.tr('helpWhat1'), i18n.tr('helpWhat2')],

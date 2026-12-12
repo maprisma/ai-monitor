@@ -255,6 +255,7 @@ List<Map<String, Object?>> historyReport(
   Object? topic,
   Object? agent,
   Object? group,
+  Object? query,
 }) {
   final cleanDays = _validateDays(days, defaultHistoryDays);
   final works = store.list(
@@ -262,6 +263,7 @@ List<Map<String, Object?>> historyReport(
     topic: topic,
     agent: agent,
     group: group,
+    query: query,
     status: 'all',
     limit: maxListWorks,
   );
@@ -842,6 +844,7 @@ String exportReport(
   Object? topic,
   Object? agent,
   Object? group,
+  Object? query,
   String Function(String id, String name)? groupLabel,
   String? targetDir,
   Map<String, String>? environment,
@@ -874,6 +877,7 @@ String exportReport(
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
     );
     nowTs = _storeNowTs(store);
     content = renderCsv(
@@ -891,6 +895,7 @@ String exportReport(
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
     );
     nowTs = _storeNowTs(store, rep);
     final rawTotals = rep['totals'] is Map
@@ -912,6 +917,7 @@ String exportReport(
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
     );
     final byGroup = (rep['groups'] as List? ?? const []).cast<Map<String, Object?>>();
     final filterBits = <String>[
@@ -922,6 +928,7 @@ String exportReport(
           final name = store.topicGroups().info(group).name;
           return groupLabel?.call(group, name) ?? name;
         }(), cap: 60)}',
+      if (query is String && query.trim().isNotEmpty) 'Search: ${_mdInlineCap(query, cap: 80)}',
     ];
     content = _renderExportMarkdown(
       period,

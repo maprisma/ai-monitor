@@ -45,13 +45,13 @@ void main() {
   });
 
   group('File security, permissions, and migrations', () {
-    test('default location, 0700/0600 modes, WAL, user_version=3', () {
+    test('default location, 0700/0600 modes, WAL, user_version=4', () {
       final store = makeStore();
       addTearDown(store.close);
       expect(store.dataDir, dataDir);
       expect(fileIdentity(dataDir, noFollow: true)!.mode & 0xfff, 0x1c0);
       expect(fileIdentity(store.dbPath, noFollow: true)!.mode & 0xfff, 0x180);
-      expect(store.userVersion, 3);
+      expect(store.userVersion, 4);
       store.start('Check WAL');
       final walInfo = fileIdentity('${store.dbPath}-wal', noFollow: true);
       if (walInfo != null) {
@@ -123,7 +123,7 @@ void main() {
       expect(() => store.active(), throwsA(isA<StoreError>()));
     });
 
-    test('additive migrations v1 -> v2 -> v3 and forward compatibility with v4', () {
+    test('additive migrations v1 -> v2 -> v3 -> v4 and forward compatibility with v5', () {
       // Create a v1 database manually with a legacy raw client name.
       final dir = preparePrivateDir(dataDir);
       final dbPath = prepareDbFiles(dir);
@@ -138,35 +138,40 @@ void main() {
       rawDb.dispose();
 
       final store = makeStore();
-      expect(store.userVersion, 3);
+      expect(store.userVersion, 4);
       final work = store.get('w-1')!;
       expect(work['agent'], 'Claude Code');
       expect(work['billing'], isNull);
+      expect(work['repo_name'], isNull);
+      expect(work['repo_branch'], isNull);
+      expect(work['git_base_sha'], isNull);
+      expect(work['git_head_sha'], isNull);
+      expect(work['github_url'], isNull);
       store.close();
 
-      // Upgrade user_version to 4 (simulating a newer future version) and verify open as-is.
+      // Upgrade user_version to 5 (simulating a newer future version) and verify open as-is.
       final futureDb = sqlite3.open(dbPath);
       futureDb.execute('ALTER TABLE works ADD COLUMN future_col TEXT');
-      futureDb.execute('PRAGMA user_version = 4');
+      futureDb.execute('PRAGMA user_version = 5');
       futureDb.dispose();
 
       final reopened = makeStore();
       addTearDown(reopened.close);
-      expect(reopened.userVersion, 4);
+      expect(reopened.userVersion, 5);
       expect(reopened.get('w-1')!['title'], 'Legacy task');
     });
 
     test('custom migration hook runs additive steps in order', () {
       final ran = <int>[];
       final custom = Map<int, SchemaMigration>.from(defaultMigrations);
-      custom[4] = (db) {
-        ran.add(4);
+      custom[5] = (db) {
+        ran.add(5);
         db.execute('ALTER TABLE works ADD COLUMN extra_test TEXT');
       };
-      final store = makeStore(migrations: custom, targetSchemaVersion: 4);
+      final store = makeStore(migrations: custom, targetSchemaVersion: 5);
       addTearDown(store.close);
-      expect(ran, [4]);
-      expect(store.userVersion, 4);
+      expect(ran, [5]);
+      expect(store.userVersion, 5);
     });
   });
 

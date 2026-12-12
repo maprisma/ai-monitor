@@ -541,7 +541,8 @@ class _GroupEditorState extends State<_GroupEditor> {
                 isDense: true,
                 items: [
                   for (final m in ruleMatches)
-                    DropdownMenuItem(value: m, child: Text(_matchLabel(m))),
+                    if (state.isDeveloperMode || m != 'regex' || _match == 'regex')
+                      DropdownMenuItem(value: m, child: Text(_matchLabel(m))),
                 ],
                 onChanged: widget.disabled
                     ? null

@@ -844,3 +844,86 @@ List<TopicStatCluster> clusterTopicStats(
 
   return clusters;
 }
+
+/// Format a short git commit range (`"abc1234..def5678"` or `"abc1234"`), or `null`.
+String? formatCommitRange(Object? baseSha, Object? headSha) {
+  final b = cleanGitSha(baseSha);
+  final h = cleanGitSha(headSha);
+  String short(String sha) => sha.length > 7 ? sha.substring(0, 7) : sha;
+  if (b != null && h != null) {
+    return b == h ? short(h) : '${short(b)}..${short(h)}';
+  }
+  if (h != null) return short(h);
+  if (b != null) return short(b);
+  return null;
+}
+
+/// Build a clean plain-language handoff recap of [work] for pasting into another AI chat.
+///
+/// In Developer mode ([developerMode] == true), appends repository, branch,
+/// commit range, and validated GitHub/GitLab/Codeberg URL when present.
+String formatWorkForAiHandoff(
+  Map<String, Object?> work, {
+  bool developerMode = false,
+  String Function(int seconds)? formatDuration,
+}) {
+  final title = (work['title'] ?? '').toString().trim();
+  final topic = (work['topic'] ?? '').toString().trim();
+  final agent = (work['agent'] ?? '').toString().trim();
+  final secs = (work['active_seconds'] as num?)?.toInt() ?? 0;
+  final summary = (work['summary'] ?? '').toString().trim();
+  final highlights = (work['highlights'] as List? ?? const [])
+      .map((e) => e.toString().trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  final dur = formatDuration != null
+      ? formatDuration(secs)
+      : () {
+          final hm = splitHm(secs);
+          if (secs > 0 && secs < 60) return 'under 1 min';
+          return hm.h > 0 ? '${hm.h} h ${hm.mm} min' : '${hm.m} min';
+        }();
+
+  final buf = StringBuffer();
+  buf.writeln('Context from my AI Journal:');
+  if (title.isNotEmpty) buf.writeln('Task: $title');
+  final meta = <String>[
+    if (topic.isNotEmpty) 'Topic: $topic',
+    if (agent.isNotEmpty) 'Assistant: $agent',
+    if (secs > 0) 'Duration: $dur',
+  ];
+  if (meta.isNotEmpty) buf.writeln(meta.join(' · '));
+  if (summary.isNotEmpty) {
+    buf.writeln();
+    buf.writeln(summary);
+  }
+  if (highlights.isNotEmpty) {
+    buf.writeln();
+    buf.writeln('Highlights:');
+    for (final h in highlights) {
+      buf.writeln('- $h');
+    }
+  }
+  if (developerMode) {
+    final repo = (work['repo_name'] ?? '').toString().trim();
+    final branch = (work['repo_branch'] ?? '').toString().trim();
+    final commits = formatCommitRange(work['git_base_sha'], work['git_head_sha']);
+    final url = cleanRepoUrl(work['github_url']);
+    final devLines = <String>[
+      if (repo.isNotEmpty)
+        branch.isNotEmpty ? 'Repository: $repo ($branch)' : 'Repository: $repo'
+      else if (branch.isNotEmpty)
+        'Branch: $branch',
+      if (commits != null) 'Commits: $commits',
+      if (url != null) 'Link: $url',
+    ];
+    if (devLines.isNotEmpty) {
+      buf.writeln();
+      for (final line in devLines) {
+        buf.writeln(line);
+      }
+    }
+  }
+  return buf.toString().trimRight();
+}

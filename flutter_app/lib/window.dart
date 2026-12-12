@@ -6,7 +6,7 @@ import 'package:maprisma_ui/window.dart';
 import 'package:path/path.dart' as p;
 
 const String appId = 'com.maprisma.AiMonitor';
-const String appDisplayName = 'Maprisma AI Monitor';
+const String appDisplayName = 'Maprisma AI Journal';
 
 /// Native Linux window channel (`linux/runner/my_application.cc`).
 abstract final class AppWindow {

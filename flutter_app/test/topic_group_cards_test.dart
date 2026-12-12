@@ -49,11 +49,11 @@ void main() {
   }
 
   testWidgets('Today, History, and Stats collapse topic families into group cards', (tester) async {
-    final middayMs = DateTime(2026, 12, 11, 14, 0).millisecondsSinceEpoch;
+    final middaySec = DateTime(2026, 12, 11, 14, 0).millisecondsSinceEpoch ~/ 1000;
     final seed = openStore(
       dataDir: dataDir,
       environment: env,
-      clock: () => middayMs,
+      clock: () => middaySec,
     );
     seed.log(
       'Fix sound layout',
@@ -92,7 +92,7 @@ void main() {
       serverCommandOverride: fakeCmd,
       enableTimers: false,
       persistUiPrefs: false,
-      clock: () => middayMs,
+      clock: () => middaySec,
       i18n: AiMonitorI18n(languageSetting: 'en'),
     )..init();
     addTearDown(state.dispose);

@@ -67,6 +67,13 @@ const String mcpNotRecordedText =
 const Set<String> mcpReadTools = <String>{'work_list', 'work_report'};
 const Set<String> mcpReadPrompts = <String>{'work_digest'};
 const Set<String> _privateWorkKeys = <String>{'billing', 'billing_plan'};
+const Set<String> _crossAssistantGitKeys = <String>{
+  'repo_name',
+  'repo_branch',
+  'git_base_sha',
+  'git_head_sha',
+  'github_url',
+};
 
 final RegExp _controlRe = RegExp('[\x00-\x1f\x7f-\x9f\u2028\u2029]');
 final RegExp _digits1To3Re = RegExp(r'^[0-9]{1,3}$');
@@ -190,6 +197,22 @@ const _groupSpec = _FieldSpec.str(
   32,
   "Only work in this topic group (its id, e.g. 'coding', 'mail' or 'uncategorised').",
 );
+const _repoNameSpec = _FieldSpec.str(
+  120,
+  "Optional repository or project name (Developer mode), e.g. 'maprisma-ai-monitor'.",
+);
+const _repoBranchSpec = _FieldSpec.str(
+  120,
+  "Optional git branch name (Developer mode), e.g. 'main'.",
+);
+const _gitShaSpec = _FieldSpec.str(
+  40,
+  'Optional git commit SHA (7-40 hex chars, Developer mode).',
+);
+const _githubUrlSpec = _FieldSpec.str(
+  300,
+  'Optional https:// GitHub, GitLab, or Codeberg URL (Developer mode).',
+);
 
 final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
   const _ToolSpec(
@@ -206,6 +229,11 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'model': _modelSpec,
       'language': _FieldSpec.str(16, "Language of the texts, e.g. 'en' or 'de'."),
       'tags': _tagsSpec,
+      'repo_name': _repoNameSpec,
+      'repo_branch': _repoBranchSpec,
+      'git_base_sha': _gitShaSpec,
+      'git_head_sha': _gitShaSpec,
+      'github_url': _githubUrlSpec,
     },
     required: ['title'],
     readOnly: false,
@@ -250,6 +278,11 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'input_tokens': _inTokSpec,
       'output_tokens': _outTokSpec,
       'cost_usd': _costSpec,
+      'repo_name': _repoNameSpec,
+      'repo_branch': _repoBranchSpec,
+      'git_base_sha': _gitShaSpec,
+      'git_head_sha': _gitShaSpec,
+      'github_url': _githubUrlSpec,
     },
     required: ['summary'],
     readOnly: false,
@@ -281,6 +314,11 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'input_tokens': _inTokSpec,
       'output_tokens': _outTokSpec,
       'cost_usd': _costSpec,
+      'repo_name': _repoNameSpec,
+      'repo_branch': _repoBranchSpec,
+      'git_base_sha': _gitShaSpec,
+      'git_head_sha': _gitShaSpec,
+      'github_url': _githubUrlSpec,
     },
     required: ['title', 'summary'],
     readOnly: false,
@@ -575,6 +613,13 @@ Object _checkValue(String name, _FieldSpec spec, Object? value) {
 Map<String, Object?> _ownWork(Map<String, Object?> work) => {
   for (final e in work.entries)
     if (!_privateWorkKeys.contains(e.key)) e.key: e.value,
+};
+
+/// Strip optional Git/GitHub repository metadata from cross-assistant read
+/// responses (`work_list`, `aimonitor://active`, `aimonitor://recent`).
+Map<String, Object?> _crossAssistantWork(Map<String, Object?> work) => {
+  for (final e in work.entries)
+    if (!_crossAssistantGitKeys.contains(e.key)) e.key: e.value,
 };
 
 Map<String, Object?> _jsonRpcError(Object? id, int code, String message) => {
@@ -1108,6 +1153,11 @@ class McpServer {
           tags: a['tags'],
           ownerPid: ownerPid,
           ownerStarttime: ownerStarttime,
+          repoName: a['repo_name'],
+          repoBranch: a['repo_branch'],
+          gitBaseSha: a['git_base_sha'],
+          gitHeadSha: a['git_head_sha'],
+          githubUrl: a['github_url'],
         );
         final id = work['id'];
         final text =
@@ -1147,6 +1197,11 @@ class McpServer {
           costUsd: a['cost_usd'],
           ownerPid: ownerPid,
           ownerStarttime: ownerStarttime,
+          repoName: a['repo_name'],
+          repoBranch: a['repo_branch'],
+          gitBaseSha: a['git_base_sha'],
+          gitHeadSha: a['git_head_sha'],
+          githubUrl: a['github_url'],
         );
         final text =
             'Finished work ${work['id']}: ${work['title']} '
@@ -1182,21 +1237,30 @@ class McpServer {
           inputTokens: a['input_tokens'],
           outputTokens: a['output_tokens'],
           costUsd: a['cost_usd'],
+          repoName: a['repo_name'],
+          repoBranch: a['repo_branch'],
+          gitBaseSha: a['git_base_sha'],
+          gitHeadSha: a['git_head_sha'],
+          githubUrl: a['github_url'],
         );
         final text = 'Logged work ${work['id']}: ${work['title']}.';
         return _toolOk(text, _ownWork(work));
 
       case 'work_list':
         final days = (a['days'] as int?) ?? 7;
-        final works = s.list(
-          days: days,
-          topic: a['topic'],
-          agent: a['agent'],
-          group: a['group'],
-          status: a['status'] ?? 'all',
-          query: a['query'],
-          limit: a['limit'] ?? 20,
-        );
+        final works = s
+            .list(
+              days: days,
+              topic: a['topic'],
+              agent: a['agent'],
+              group: a['group'],
+              status: a['status'] ?? 'all',
+              query: a['query'],
+              includeRepo: false,
+              limit: a['limit'] ?? 20,
+            )
+            .map(_crossAssistantWork)
+            .toList();
         final structured = _capStructured({'works': works});
         final shown = (structured['works'] as List? ?? const [])
             .cast<Map<String, Object?>>();
@@ -1240,10 +1304,13 @@ class McpServer {
     Map<String, Object?> payload;
     try {
       if (uri == 'aimonitor://active') {
-        payload = {'works': store!.active()};
+        payload = {'works': store!.active().map(_crossAssistantWork).toList()};
       } else {
         payload = {
-          'works': store!.list(days: 365, status: 'done', limit: mcpRecentLimit),
+          'works': store!
+              .list(days: 365, status: 'done', limit: mcpRecentLimit)
+              .map(_crossAssistantWork)
+              .toList(),
         };
       }
     } on Object catch (e) {

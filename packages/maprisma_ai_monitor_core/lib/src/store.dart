@@ -25,7 +25,8 @@ import 'sanitize.dart';
 import 'topic_groups.dart';
 import 'topics.dart';
 
-const int schemaVersion = 3;
+const int schemaVersion = 4;
+const int minReadOnlySchemaVersion = 3;
 const int busyTimeoutMs = 5000;
 const int notesPerWork = 50;
 const int maxDurationMinutes = 1440;
@@ -84,6 +85,11 @@ const List<String> _publicColumns = <String>[
   'cost_usd',
   'billing',
   'billing_plan',
+  'repo_name',
+  'repo_branch',
+  'git_base_sha',
+  'git_head_sha',
+  'github_url',
 ];
 
 final RegExp _workIdRe = RegExp(r'^[A-Za-z0-9._:\-]{1,64}$');
@@ -98,6 +104,7 @@ final Map<int, SchemaMigration> defaultMigrations =
       1: _migrateTo1,
       2: _migrateTo2,
       3: _migrateTo3,
+      4: _migrateTo4,
     });
 
 void _migrateTo1(Database db) {
@@ -163,6 +170,24 @@ void _migrateTo3(Database db) {
       'UPDATE works SET agent = ? WHERE lower(agent) = ?',
       [entry.value, entry.key],
     );
+  }
+}
+
+void _migrateTo4(Database db) {
+  final cols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .toSet();
+  for (final col in const [
+    'repo_name',
+    'repo_branch',
+    'git_base_sha',
+    'git_head_sha',
+    'github_url',
+  ]) {
+    if (!cols.contains(col)) {
+      db.execute('ALTER TABLE works ADD COLUMN $col TEXT');
+    }
   }
 }
 
@@ -390,12 +415,14 @@ class Store {
     this.dbPath, {
     required this.topicCache,
     required this.groupResolver,
+    required Set<String> worksColumns,
     String? configPath,
     Map<String, String>? environment,
     int Function()? clock,
     String procRoot = '/proc',
     int? expectedUid,
   }) : _db = db,
+       _worksColumns = worksColumns,
        _configPath = configPath,
        _environment = environment,
        _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000),
@@ -403,6 +430,7 @@ class Store {
        _expectedUid = expectedUid;
 
   Database? _db;
+  final Set<String> _worksColumns;
   final String dataDir;
   final String dbPath;
   final TopicKeyCache topicCache;
@@ -500,7 +528,7 @@ class Store {
   Map<String, Object?> _workMap(Row row, int now) {
     final out = <String, Object?>{};
     for (final col in _publicColumns) {
-      out[col] = row[col];
+      out[col] = _worksColumns.contains(col) ? row[col] : null;
     }
     out['highlights'] = _loadStringList(row['highlights_json']);
     out['tags'] = _loadStringList(row['tags_json']);
@@ -702,6 +730,11 @@ class Store {
     Object? tags,
     Object? ownerPid,
     Object? ownerStarttime,
+    Object? repoName,
+    Object? repoBranch,
+    Object? gitBaseSha,
+    Object? gitHeadSha,
+    Object? githubUrl,
   }) => _guard((db) {
     final rawTopic = sanitizeText(topic, fieldCaps['topic']!);
     final cleanTopic = rawTopic.isEmpty ? defaultTopic : rawTopic;
@@ -724,6 +757,11 @@ class Store {
     final cleanModel = sanitizeText(model, fieldCaps['model']!);
     final cleanClient = sanitizeText(client, fieldCaps['client']!);
     final cleanLang = sanitizeText(language, fieldCaps['language']!);
+    final cleanRepoName = sanitizeText(repoName, fieldCaps['repo_name']!);
+    final cleanRepoBranch = sanitizeText(repoBranch, fieldCaps['repo_branch']!);
+    final cleanBaseSha = cleanGitSha(gitBaseSha);
+    final cleanHeadSha = cleanGitSha(gitHeadSha);
+    final cleanGithubUrl = cleanRepoUrl(githubUrl);
     final cleanTags = sanitizeList(
       tags,
       fieldCaps['tag']!,
@@ -764,6 +802,11 @@ class Store {
         'owner_starttime': st,
         'billing': billing.type,
         'billing_plan': billing.plan,
+        'repo_name': cleanRepoName.isEmpty ? null : cleanRepoName,
+        'repo_branch': cleanRepoBranch.isEmpty ? null : cleanRepoBranch,
+        'git_base_sha': cleanBaseSha,
+        'git_head_sha': cleanHeadSha,
+        'github_url': cleanGithubUrl,
       });
       _addNote(conn, workId, ts, 'start');
       inserted = _row(conn, workId)!;
@@ -898,6 +941,11 @@ class Store {
     Object? costUsd,
     Object? ownerPid,
     Object? ownerStarttime,
+    Object? repoName,
+    Object? repoBranch,
+    Object? gitBaseSha,
+    Object? gitHeadSha,
+    Object? githubUrl,
   }) => _guard((db) {
     final cleanSummary = sanitizeText(
       summary,
@@ -951,6 +999,26 @@ class Store {
       if (inTok != null) sets['input_tokens'] = inTok;
       if (outTok != null) sets['output_tokens'] = outTok;
       if (cost != null) sets['cost_usd'] = cost;
+      if (repoName != null) {
+        final cleanRn = sanitizeText(repoName, fieldCaps['repo_name']!);
+        if (cleanRn.isNotEmpty) sets['repo_name'] = cleanRn;
+      }
+      if (repoBranch != null) {
+        final cleanRb = sanitizeText(repoBranch, fieldCaps['repo_branch']!);
+        if (cleanRb.isNotEmpty) sets['repo_branch'] = cleanRb;
+      }
+      if (gitBaseSha != null) {
+        final cleanBs = cleanGitSha(gitBaseSha);
+        if (cleanBs != null) sets['git_base_sha'] = cleanBs;
+      }
+      if (gitHeadSha != null) {
+        final cleanHs = cleanGitSha(gitHeadSha);
+        if (cleanHs != null) sets['git_head_sha'] = cleanHs;
+      }
+      if (githubUrl != null) {
+        final cleanGu = cleanRepoUrl(githubUrl);
+        if (cleanGu != null) sets['github_url'] = cleanGu;
+      }
 
       final assignments = sets.keys.map((k) => '$k = ?').join(', ');
       conn.execute(
@@ -979,6 +1047,11 @@ class Store {
     Object? inputTokens,
     Object? outputTokens,
     Object? costUsd,
+    Object? repoName,
+    Object? repoBranch,
+    Object? gitBaseSha,
+    Object? gitHeadSha,
+    Object? githubUrl,
   }) => _guard((db) {
     final cleanTitle = sanitizeText(title, fieldCaps['title']!);
     if (cleanTitle.isEmpty) {
@@ -1029,6 +1102,11 @@ class Store {
     final cleanAgent = cleanAgentRaw.isEmpty ? null : agentLabel(cleanAgentRaw);
     final cleanModel = sanitizeText(model, fieldCaps['model']!);
     final cleanClient = sanitizeText(client, fieldCaps['client']!);
+    final cleanRepoName = sanitizeText(repoName, fieldCaps['repo_name']!);
+    final cleanRepoBranch = sanitizeText(repoBranch, fieldCaps['repo_branch']!);
+    final cleanBaseSha = cleanGitSha(gitBaseSha);
+    final cleanHeadSha = cleanGitSha(gitHeadSha);
+    final cleanGithubUrl = cleanRepoUrl(githubUrl);
     final cleanHighlights = sanitizeList(
       highlights,
       fieldCaps['highlight']!,
@@ -1074,6 +1152,11 @@ class Store {
         'owner_starttime': null,
         'billing': billing.type,
         'billing_plan': billing.plan,
+        'repo_name': cleanRepoName.isEmpty ? null : cleanRepoName,
+        'repo_branch': cleanRepoBranch.isEmpty ? null : cleanRepoBranch,
+        'git_base_sha': cleanBaseSha,
+        'git_head_sha': cleanHeadSha,
+        'github_url': cleanGithubUrl,
       });
       _addNote(conn, workId, _isoUtc(startTs), 'start');
       _addNote(conn, workId, _isoUtc(endTs), 'finish', resolvedOutcome);
@@ -1117,6 +1200,8 @@ class Store {
     required Object? topic,
     required Object? agent,
     Object? group,
+    Object? query,
+    bool includeRepo = true,
     required int now,
     required bool allowAll,
   }) {
@@ -1164,6 +1249,27 @@ class Store {
         groupFilter = group;
       }
     }
+    final cleanQuery = query != null ? sanitizeText(query, fieldCaps['query']!) : '';
+    if (cleanQuery.isNotEmpty) {
+      final escaped = cleanQuery
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      final pattern = '%$escaped%';
+      final clauses = <String>[
+        "COALESCE(title,'') LIKE ? ESCAPE '\\'",
+        "COALESCE(topic,'') LIKE ? ESCAPE '\\'",
+        "COALESCE(summary,'') LIKE ? ESCAPE '\\'",
+        "aim_highlights_text(highlights_json) LIKE ? ESCAPE '\\'",
+        "COALESCE(agent,'') LIKE ? ESCAPE '\\'",
+        if (includeRepo && _worksColumns.contains('repo_name'))
+          "COALESCE(repo_name,'') LIKE ? ESCAPE '\\'",
+      ];
+      where.add('(${clauses.join(' OR ')})');
+      for (var i = 0; i < clauses.length; i++) {
+        params.add(pattern);
+      }
+    }
     return (
       days: resolvedDays,
       cutoff: cutoff,
@@ -1184,6 +1290,7 @@ class Store {
     Object? group,
     Object? status = 'all',
     Object? query,
+    bool includeRepo = true,
     Object? limit = 20,
   }) => _guard((db) {
     const statusMap = <String, List<String>?>{
@@ -1206,6 +1313,8 @@ class Store {
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
+      includeRepo: includeRepo,
       now: now,
       allowAll: false,
     );
@@ -1217,22 +1326,6 @@ class Store {
       final marks = List<String>.filled(statuses.length, '?').join(', ');
       where.add('status IN ($marks)');
       params.addAll(statuses);
-    }
-
-    final cleanQuery = query != null ? sanitizeText(query, fieldCaps['query']!) : '';
-    if (cleanQuery.isNotEmpty) {
-      final escaped = cleanQuery
-          .replaceAll(r'\', r'\\')
-          .replaceAll('%', r'\%')
-          .replaceAll('_', r'\_');
-      final pattern = '%$escaped%';
-      where.add(
-        "(COALESCE(title,'') LIKE ? ESCAPE '\\' OR "
-        "COALESCE(topic,'') LIKE ? ESCAPE '\\' OR "
-        "COALESCE(summary,'') LIKE ? ESCAPE '\\' OR "
-        "COALESCE(highlights_json,'') LIKE ? ESCAPE '\\')",
-      );
-      params.addAll([pattern, pattern, pattern, pattern]);
     }
 
     params.add(effectiveLimit);
@@ -1268,6 +1361,7 @@ class Store {
     Object? topic,
     Object? agent,
     Object? group,
+    Object? query,
   }) => _guard((db) {
     final resolvedGroup = groupBy ?? 'day';
     if (resolvedGroup is! String || !groupByModes.contains(resolvedGroup)) {
@@ -1280,6 +1374,7 @@ class Store {
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
       now: now,
       allowAll: true,
     );
@@ -1572,6 +1667,7 @@ class Store {
     Object? topic,
     Object? agent,
     Object? group,
+    Object? query,
   }) => _guard((db) {
     final now = _now();
     _refreshGroups();
@@ -1580,6 +1676,7 @@ class Store {
       topic: topic,
       agent: agent,
       group: group,
+      query: query,
       now: now,
       allowAll: true,
     );
@@ -2002,6 +2099,12 @@ Store openStore({
       deterministic: false,
       function: (args) => groupResolver.assign(args[0], args[1], args[2]),
     );
+    db.createFunction(
+      functionName: 'aim_highlights_text',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => _loadStringList(args[0]).join('\n'),
+    );
     db.execute('PRAGMA busy_timeout = $busyTimeoutMs');
     final mode = db
         .select('PRAGMA journal_mode = WAL')
@@ -2034,12 +2137,18 @@ Store openStore({
     rethrow;
   }
 
+  final worksCols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .whereType<String>()
+      .toSet();
   final store = Store._(
     db,
     dir,
     dbPath,
     topicCache: topicCache,
     groupResolver: groupResolver,
+    worksColumns: worksCols,
     configPath: configPath,
     environment: environment,
     clock: clock,
@@ -2122,8 +2231,14 @@ Store openStoreReadOnly({
       deterministic: false,
       function: (args) => groupResolver.assign(args[0], args[1], args[2]),
     );
+    db.createFunction(
+      functionName: 'aim_highlights_text',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => _loadStringList(args[0]).join('\n'),
+    );
     final ver = _userVersion(db);
-    if (ver < schemaVersion) {
+    if (ver < minReadOnlySchemaVersion) {
       throw StoreError('The work log database schema ($ver) is not initialized yet.');
     }
   } on StoreError {
@@ -2144,12 +2259,18 @@ Store openStoreReadOnly({
     rethrow;
   }
 
+  final worksCols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .whereType<String>()
+      .toSet();
   return Store._(
     db,
     dir,
     dbPath,
     topicCache: topicCache,
     groupResolver: groupResolver,
+    worksColumns: worksCols,
     configPath: configPath,
     environment: environment,
     clock: clock,

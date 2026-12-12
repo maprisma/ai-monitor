@@ -8,8 +8,8 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 import 'i18n.dart';
 import 'window.dart';
 
-/// Main top-level tabs matching the Omarchy plugin (`1`–`4`).
-enum MonitorTab { map, today, history, stats }
+/// Main top-level tabs matching the Omarchy plugin (`1`–`5`).
+enum MonitorTab { map, today, history, stats, analyze }
 
 /// One topic row shown in Settings → Topics, keyed by UTF-8 hex [id].
 typedef TopicRow = ({
@@ -97,6 +97,8 @@ class AppState extends ChangeNotifier {
   Map<String, Map<String, Object?>> guides = {};
 
   // Settings & Topics state
+  String experienceMode = defaultUiMode;
+  bool get isDeveloperMode => experienceMode == 'developer';
   int? retentionDays = defaultRetentionDays;
   bool allowAgentsReadHistory = false;
   String? settingsProblem;
@@ -131,6 +133,7 @@ class AppState extends ChangeNotifier {
   String? historyTopic;
   String? historyAgent;
   String? historyGroup;
+  String historyQuery = '';
   bool sortOpen = false;
   List<Map<String, Object?>> uncategorisedTopics = const [];
   List<Map<String, Object?>> historyDaysData = const [];
@@ -154,6 +157,10 @@ class AppState extends ChangeNotifier {
     'by_billing': <Object?>[],
     'daily': <Object?>[],
   };
+
+  // Analyze page state (read-only setup scan)
+  SetupAnalysis? analysis;
+  bool analysisLoaded = false;
 
   // Status feedback
   String? mapMessage;
@@ -321,6 +328,7 @@ class AppState extends ChangeNotifier {
     clearConfirmPrompts();
     if (next == MonitorTab.history) _reloadHistory();
     if (next == MonitorTab.stats) _reloadStats();
+    if (next == MonitorTab.analyze && !analysisLoaded) _reloadAnalysis();
     notifyListeners();
   }
 
@@ -554,6 +562,7 @@ class AppState extends ChangeNotifier {
 
   void _reloadSettingsAndTopics() {
     _reloadGroups();
+    experienceMode = uiMode(configPath: _configPath, environment: _environment);
     final snap = readSettings(configPath: _configPath, environment: _environment);
     retentionDays = snap.retentionDays;
     allowAgentsReadHistory = snap.agentsReadHistory;
@@ -602,12 +611,14 @@ class AppState extends ChangeNotifier {
     final s = _store;
     if (s == null) return;
     try {
+      final trimmedQuery = historyQuery.trim();
       historyDaysData = historyReport(
         s,
         days: historyDays,
         topic: historyTopic,
         agent: historyAgent,
         group: historyGroup,
+        query: trimmedQuery.isEmpty ? null : trimmedQuery,
       );
       // §8.14: Sort now lists the uncategorised topics of all time.
       final uncat = s.report(
@@ -639,12 +650,27 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void _reloadAnalysis() {
+    try {
+      analysis = analyzeSetup(home: _home, environment: _environment);
+    } on Object {
+      analysis ??= const SetupAnalysis.empty();
+    }
+    analysisLoaded = true;
+  }
+
   // ------------------------------------------------------------------ Actions
+
+  void refreshAnalysis() {
+    _reloadAnalysis();
+    notifyListeners();
+  }
 
   void refreshAll() {
     clearConfirmPrompts();
     _reloadWorkData(forcePageRefresh: true);
     _reloadSettingsAndTopics();
+    if (tab == MonitorTab.analyze || analysisLoaded) _reloadAnalysis();
     if (_windowFocused) refreshAgents(force: true);
     notifyListeners();
   }
@@ -677,6 +703,71 @@ class AppState extends ChangeNotifier {
       AppUiPrefs.update((p) => p['language'] = langSetting, _environment);
     }
     notifyListeners();
+  }
+
+  void setExperienceMode(String mode) {
+    if (!uiModes.contains(mode) || mode == experienceMode) return;
+    try {
+      writeUiMode(mode, configPath: _configPath, environment: _environment);
+      experienceMode = mode;
+      settingsError = false;
+      settingsMessage = i18n.tr('settingsSaved');
+      _lastFileStamp = _computeFileStamp();
+    } on SettingsError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
+    }
+    notifyListeners();
+  }
+
+  /// Log a manual quick note (e.g. from ChatGPT/Claude/Gemini Web) via [Store.log].
+  /// Returns `null` on success, or an error message on failure.
+  String? logQuickNote({
+    required String title,
+    String? summary,
+    String? topic,
+    String? agent,
+    int durationMinutes = 5,
+    String? repoName,
+    String? githubUrl,
+  }) {
+    final s = _store;
+    if (s == null) return storeError ?? 'Storage is unavailable.';
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) {
+      return 'A title is required.';
+    }
+    final cleanSummary = (summary ?? '').trim();
+    final effectiveSummary = cleanSummary.isEmpty ? cleanTitle : cleanSummary;
+    final cleanTopic = (topic ?? '').trim();
+    final cleanAgent = (agent ?? '').trim();
+    final cleanRepo = (repoName ?? '').trim();
+    final cleanUrl = (githubUrl ?? '').trim();
+    try {
+      s.log(
+        cleanTitle,
+        effectiveSummary,
+        topic: cleanTopic.isEmpty ? null : cleanTopic,
+        agent: cleanAgent.isEmpty ? null : cleanAgent,
+        durationMinutes: durationMinutes,
+        repoName: cleanRepo.isEmpty ? null : cleanRepo,
+        githubUrl: cleanUrl.isEmpty ? null : cleanUrl,
+      );
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      _lastFileStamp = _computeFileStamp();
+      notifyListeners();
+      return null;
+    } on TopicMuted {
+      return i18n.tr('topicOffMsg', [cleanTopic.isEmpty ? defaultTopic : cleanTopic]);
+    } on StoreError catch (e) {
+      return e.message;
+    } on Object catch (e) {
+      return e.toString();
+    }
   }
 
   void setScreenshotKey(bool enabled) {
@@ -997,6 +1088,8 @@ class AppState extends ChangeNotifier {
     bool clearAgent = false,
     String? group,
     bool clearGroup = false,
+    String? query,
+    bool clearQuery = false,
   }) {
     if (days != null) historyDays = days;
     if (clearGroup) {
@@ -1013,6 +1106,11 @@ class AppState extends ChangeNotifier {
       historyAgent = null;
     } else if (agent != null) {
       historyAgent = agent;
+    }
+    if (clearQuery) {
+      historyQuery = '';
+    } else if (query != null) {
+      historyQuery = query;
     }
     _reloadHistory();
     notifyListeners();
@@ -1054,12 +1152,14 @@ class AppState extends ChangeNotifier {
     if (s == null) return;
     try {
       // §8.12: Markdown follows the view's filters, like CSV.
+      final trimmedQuery = historyQuery.trim();
       final path = exportReport(
         s,
         days: historyDays,
         topic: historyTopic,
         agent: historyAgent,
         group: historyGroup,
+        query: trimmedQuery.isEmpty ? null : trimmedQuery,
         groupLabel: (id, _) => groupName(id),
         targetDir: targetDir,
         environment: _environment,
@@ -1343,6 +1443,7 @@ class AppState extends ChangeNotifier {
     final s = _store;
     if (s == null) return;
     try {
+      final trimmedQuery = historyQuery.trim();
       final path = exportReport(
         s,
         days: historyDays,
@@ -1350,6 +1451,7 @@ class AppState extends ChangeNotifier {
         topic: historyTopic,
         agent: historyAgent,
         group: historyGroup,
+        query: trimmedQuery.isEmpty ? null : trimmedQuery,
         groupLabel: (id, _) => groupName(id),
         targetDir: targetDir,
         environment: _environment,

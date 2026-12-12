@@ -2,6 +2,7 @@
 library;
 
 export 'src/agents.dart';
+export 'src/analyze.dart';
 export 'src/config.dart';
 export 'src/connect.dart';
 export 'src/json_span.dart';
