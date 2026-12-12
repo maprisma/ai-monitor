@@ -129,7 +129,7 @@ access can filter `work_list` / `work_report` by `group` and use
 
 AI Monitor makes **no network connections**. Connected agents talk to the
 bundled stdio MCP server (`maprisma-ai-monitor-mcp`, or
-`Maprisma-AI-Monitor.AppImage mcp`).
+`Maprisma-AI-Journal.AppImage mcp`).
 
 | Surface | Always (default: write-only) | Only with **Settings → Assistants may read the history** (`agents_read_history: true`) |
 | --- | --- | --- |
@@ -191,15 +191,15 @@ log and settings are kept).
 ### Portable AppImage
 
 ```sh
-sha256sum -c Maprisma-AI-Monitor-*-x86_64.AppImage.sha256
-chmod +x Maprisma-AI-Monitor-*-x86_64.AppImage
-./Maprisma-AI-Monitor-*-x86_64.AppImage
+sha256sum -c Maprisma-AI-Journal-*-x86_64.AppImage.sha256
+chmod +x Maprisma-AI-Journal-*-x86_64.AppImage
+./Maprisma-AI-Journal-*-x86_64.AppImage
 ```
 
 To also run the KDE/Hyprland system-tray icon directly from the AppImage:
 
 ```sh
-./Maprisma-AI-Monitor-*-x86_64.AppImage tray
+./Maprisma-AI-Journal-*-x86_64.AppImage tray
 ```
 
 ## Desktop compatibility
@@ -237,7 +237,7 @@ Requires Flutter/Dart SDK (3.8+), Rust toolchain (for `bar/`), GTK3 development 
 # Build release tarball (dist/maprisma-ai-monitor-<ver>-x86_64.tar.gz)
 tools/build-release.py
 
-# Build AppImage (dist/Maprisma-AI-Monitor-<ver>-x86_64.AppImage)
+# Build AppImage (dist/Maprisma-AI-Journal-<ver>-x86_64.AppImage)
 packaging/build-appimage.py
 ```
 

@@ -1,7 +1,7 @@
 name: maprisma_ai_monitor
-description: Maprisma AI Monitor — a simple, readable diary of what AI assistants do for you across COSMIC, KDE Plasma, and Hyprland.
+description: Maprisma AI Journal — a private, plain-language journal of what AI assistants do for you, with Everyday/Developer modes and a read-only Analyze tab.
 publish_to: 'none'
-version: 0.2.8+11
+version: 0.3.0+12
 
 environment:
   sdk: ^3.9.0

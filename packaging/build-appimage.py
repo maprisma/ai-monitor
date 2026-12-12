@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the Maprisma AI Monitor AppImage from the release tarball
+"""Build the Maprisma AI Journal AppImage from the release tarball
 (tools/build-release.py):
-  dist/Maprisma-AI-Monitor-<version>-x86_64.AppImage and its SHA-256.
+  dist/Maprisma-AI-Journal-<version>-x86_64.AppImage and its SHA-256.
 
 AppRun routes `mcp` directly to the bundled native stdio MCP server binary
 (`usr/lib/maprisma-ai-monitor/bin/maprisma-ai-monitor-mcp`) with zero GUI
@@ -76,7 +76,7 @@ def main() -> None:
     if not archive.is_file():
         sys.exit(f"{archive} is missing: run tools/build-release.py first")
 
-    out = dist / f"Maprisma-AI-Monitor-{ver}-x86_64.AppImage"
+    out = dist / f"Maprisma-AI-Journal-{ver}-x86_64.AppImage"
     try:
         digest = appimage.from_tarball(
             archive, APP_ID, out, tool=args.tool, runtime=args.runtime, apprun_text=APPRUN
