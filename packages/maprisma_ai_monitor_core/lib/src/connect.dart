@@ -570,32 +570,93 @@ _AgentSpec _specFor(Object? agentId, [_Ctx? ctx]) {
 
 typedef _FileStamp = ({int inode, int size, int mtimeUs, int mode});
 
+/// Lightweight description of a built-in or dynamic add-on agent for [analyzeSetup].
+final class AnalyzableAgent {
+  const AnalyzableAgent({
+    required this.id,
+    required this.label,
+    required this.installed,
+    required this.isAddon,
+    required this.configPath,
+    required this.configKey,
+    required this.configStyle,
+    required this.rulePath,
+    required this.dirs,
+  });
+
+  final String id;
+  final String label;
+  final bool installed;
+  final bool isAddon;
+  final String configPath;
+  final String configKey;
+  final String configStyle;
+  final String? rulePath;
+  final List<String> dirs;
+}
+
+/// Return all built-in and dynamic add-on agents with their install status and paths.
+List<AnalyzableAgent> listAnalyzableAgents({
+  String? home,
+  String? xdgConfig,
+  Map<String, String>? environment,
+}) {
+  final ctx = _Ctx(
+    home: home,
+    xdgConfig: xdgConfig,
+    environment: environment,
+  );
+  final builtinIds = <String>{for (final s in _agentSpecs) s.id};
+  final specs = <_AgentSpec>[..._agentSpecs, ..._discoverDynamicSpecs(ctx)];
+  return List<AnalyzableAgent>.unmodifiable([
+    for (final spec in specs)
+      AnalyzableAgent(
+        id: spec.id,
+        label: spec.label,
+        installed: _isInstalled(spec, ctx),
+        isAddon: !builtinIds.contains(spec.id),
+        configPath: ctx.resolve(spec.config) ?? '',
+        configKey: spec.key,
+        configStyle: spec.style,
+        rulePath: ctx.resolve(spec.rule),
+        dirs: List<String>.unmodifiable([
+          for (final d in spec.dirs) ?ctx.resolve(d),
+        ]),
+      ),
+  ]);
+}
+
 final class _Ctx {
   _Ctx({
     String? home,
+    String? xdgConfig,
     Map<String, String>? environment,
     int? expectedUid,
     List<String>? serverCommandOverride,
     this.beforeReplace,
-  }) : env = environment ?? Platform.environment,
-       uid = expectedUid ?? fileOwnerUid,
+  }) : uid = expectedUid ?? fileOwnerUid,
        serverCmdOverride = serverCommandOverride,
        explicitHome = home != null {
+    final baseEnv = environment ?? Platform.environment;
     if (home == null) {
-      final rawHome = env['HOME'] ?? '';
+      final rawHome = baseEnv['HOME'] ?? '';
       if (rawHome.isEmpty) {
         throw ConnectError('Cannot determine the home folder (HOME is not set).');
       }
       this.home = p.normalize(p.absolute(rawHome));
-      final rawXdg = env['XDG_CONFIG_HOME'] ?? '';
+      final rawXdg = xdgConfig ?? baseEnv['XDG_CONFIG_HOME'] ?? '';
       xdg = (rawXdg.isNotEmpty && p.isAbsolute(rawXdg))
           ? p.normalize(p.absolute(rawXdg))
           : p.join(this.home, '.config');
+      env = mergeEnvironmentDPath(baseEnv, home: this.home, xdg: xdg);
       dataDir = defaultDataDir(environment: env);
     } else {
       // Explicit home pins every path below it (tests, previews).
       this.home = p.normalize(p.absolute(home));
-      xdg = p.join(this.home, '.config');
+      xdg = (xdgConfig != null && xdgConfig.isNotEmpty)
+          ? p.normalize(p.absolute(xdgConfig))
+          : p.join(this.home, '.config');
+      env = mergeEnvironmentDPath(baseEnv, home: this.home, xdg: xdg);
       dataDir = p.join(this.home, '.local', 'share', appDirName);
     }
   }
@@ -603,7 +664,7 @@ final class _Ctx {
   late final String home;
   late final String xdg;
   late final String dataDir;
-  final Map<String, String> env;
+  late final Map<String, String> env;
   final int uid;
   final List<String>? serverCmdOverride;
   final void Function(String path)? beforeReplace;

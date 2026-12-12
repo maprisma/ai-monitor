@@ -23,6 +23,8 @@ import 'dart:math' as math;
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
+import 'connect.dart';
+import 'paths.dart';
 import 'sanitize.dart';
 
 const int maxRuleBytes = 256 * 1024;
@@ -339,6 +341,31 @@ String _resolveXdg(String? xdgConfig, String home, Map<String, String> env) {
 String _cleanPlain(Object? text, [int cap = 240]) =>
     sanitizeText(text, cap, multiline: false);
 
+const List<String> _disallowedSystemRoots = <String>[
+  '/proc',
+  '/sys',
+  '/dev',
+  '/etc',
+  '/usr',
+  '/var',
+  '/boot',
+  '/run',
+  '/root',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+];
+
+bool _isDisallowedSystemPath(String realPath) {
+  for (final root in _disallowedSystemRoots) {
+    if (realPath == root || realPath.startsWith('$root/')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool _isWithin(String path, List<String> allowedRoots) {
   final rp = _realpathOrNull(path);
   if (rp == null) return false;
@@ -349,6 +376,25 @@ bool _isWithin(String path, List<String> allowedRoots) {
     }
   }
   return false;
+}
+
+/// Returns true when [resolved] is either inside [allowedRoots] or is a
+/// user-owned target outside system directories (e.g. a secondary data drive
+/// such as `/mnt/Data/Ai/...` symlinked from `~/.agents/skills` or `~/.gemini`).
+bool _isAllowedTarget(
+  String resolved,
+  List<String> allowedRoots, {
+  required bool isDir,
+}) {
+  if (_isWithin(resolved, allowedRoots)) return true;
+  if (_isDisallowedSystemPath(resolved)) return false;
+  final uid = fileOwnerUid;
+  if (uid <= 0) return false;
+  final st = fileIdentity(resolved, noFollow: true);
+  if (st == null) return false;
+  if (st.uid != uid) return false;
+  final kind = st.mode & 0xf000;
+  return isDir ? kind == 0x4000 : kind == 0x8000;
 }
 
 String? _readSafeText(
@@ -365,10 +411,12 @@ String? _readSafeText(
   }
 
   // Always resolve the full path (catching symlinked parent directories too)
-  // and verify it stays within allowedRoots whenever allowedRoots are given.
+  // and verify it is inside allowedRoots or is a user-owned regular file
+  // outside system directories.
   final resolved = _realpathOrNull(path);
   if (resolved == null) return null;
-  if (allowSymlinkUnder.isNotEmpty && !_isWithin(resolved, allowSymlinkUnder)) {
+  if (allowSymlinkUnder.isNotEmpty &&
+      !_isAllowedTarget(resolved, allowSymlinkUnder, isDir: false)) {
     return null;
   }
   final target = resolved;
@@ -473,7 +521,11 @@ String _displayPath(String path, String home) {
   return path;
 }
 
-List<RuleEntry> _scanRules(String home, String xdg) {
+List<RuleEntry> _scanRules(
+  String home,
+  String xdg,
+  List<AnalyzableAgent> discoveredAgents,
+) {
   final candidates = <(String, List<String>, String)>[
     ('Claude Code', ['Claude Code'], p.join(home, '.claude', 'CLAUDE.md')),
     (
@@ -483,13 +535,20 @@ List<RuleEntry> _scanRules(String home, String xdg) {
     ),
     ('OpenCode', ['OpenCode'], p.join(xdg, 'opencode', 'AGENTS.md')),
     (
-      'GitHub Copilot CLI',
-      ['GitHub Copilot CLI'],
+      'Copilot CLI',
+      ['Copilot CLI'],
       p.join(home, '.copilot', 'copilot-instructions.md'),
     ),
     ('Codex', ['Codex'], p.join(home, '.codex', 'AGENTS.md')),
     ('Goose', ['Goose'], p.join(xdg, 'goose', '.goosehints')),
     ('Pi', ['Pi'], p.join(home, '.pi', 'agent', 'AGENTS.md')),
+    for (final a in discoveredAgents)
+      if (a.isAddon) ...[
+        if (a.rulePath != null && a.rulePath!.isNotEmpty)
+          (a.label, [a.label], a.rulePath!),
+        for (final d in a.dirs)
+          (a.label, [a.label], p.join(d, 'AGENTS.md')),
+      ],
   ];
 
   final rules = <RuleEntry>[];
@@ -536,14 +595,27 @@ List<RuleEntry> _scanRules(String home, String xdg) {
   return List<RuleEntry>.unmodifiable(rules);
 }
 
-List<SkillEntry> _scanSkills(String home) {
+List<SkillEntry> _scanSkills(
+  String home,
+  String xdg,
+  List<AnalyzableAgent> discoveredAgents,
+) {
   final roots = <(String, String)>[
     ('Shared', p.join(home, '.agents', 'skills')),
     ('Claude Code', p.join(home, '.claude', 'skills')),
+    ('Antigravity', p.join(home, '.gemini', 'config', 'skills')),
     ('Antigravity', p.join(home, '.gemini', 'antigravity-cli', 'skills')),
     ('Gemini CLI', p.join(home, '.gemini', 'skills')),
+    ('OpenCode', p.join(xdg, 'opencode', 'skills')),
+    ('Copilot CLI', p.join(home, '.copilot', 'skills')),
     ('Codex', p.join(home, '.codex', 'skills')),
+    ('Goose', p.join(xdg, 'goose', 'skills')),
     ('Pi', p.join(home, '.pi', 'agent', 'skills')),
+    ('Cursor', p.join(home, '.cursor', 'skills')),
+    ('Windsurf', p.join(home, '.codeium', 'windsurf', 'skills')),
+    for (final a in discoveredAgents)
+      if (a.isAddon)
+        for (final d in a.dirs) (a.label, p.join(d, 'skills')),
   ];
 
   final byReal = <String, _MutableSkill>{};
@@ -570,9 +642,9 @@ List<SkillEntry> _scanSkills(String home) {
       if (entry.startsWith('.')) continue;
       final skillDir = p.join(root, entry);
       if (!Directory(skillDir).existsSync()) continue;
-      if (!_isWithin(skillDir, allowedRoots)) continue;
       final realDir = _realpathOrNull(skillDir);
       if (realDir == null) continue;
+      if (!_isAllowedTarget(realDir, allowedRoots, isDir: true)) continue;
       final existing = byReal[realDir];
       if (existing != null) {
         if (!existing.agents.contains(agentLabel)) {
@@ -1074,7 +1146,125 @@ Map<String, Map<String, Object?>> _parseCodexTomlMcps(String raw) {
   return servers;
 }
 
-List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
+/// Minimal safe parser for YAML MCP sections (e.g. Goose `extensions:` in
+/// `~/.config/goose/config.yaml`). Extracts only `cmd`/`command`, `uri`/`url`,
+/// `enabled`, and `env_keys` / `envs` key names (never values).
+Map<String, Map<String, Object?>> _parseYamlMcps(
+  String raw, {
+  String sectionKey = 'extensions',
+}) {
+  final servers = <String, Map<String, Object?>>{};
+  var inSection = false;
+  var sectionIndent = -1;
+  String? currentServer;
+  var serverIndent = -1;
+  var inEnvs = false;
+  var envsIndent = -1;
+
+  String unquoteYaml(String s) {
+    final t = s.trim();
+    if (t.length >= 2 &&
+        ((t.startsWith('"') && t.endsWith('"')) ||
+            (t.startsWith("'") && t.endsWith("'")))) {
+      return t.substring(1, t.length - 1);
+    }
+    return t;
+  }
+
+  for (final rawLine in const LineSplitter().convert(raw)) {
+    final trimmed = rawLine.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
+    final indent = rawLine.length - rawLine.trimLeft().length;
+
+    if (!inSection) {
+      if (indent == 0 && trimmed == '$sectionKey:') {
+        inSection = true;
+        sectionIndent = indent;
+      }
+      continue;
+    }
+
+    if (indent <= sectionIndent) {
+      break;
+    }
+
+    if (inEnvs && indent <= envsIndent) {
+      inEnvs = false;
+    }
+
+    if (serverIndent < 0 || indent <= serverIndent) {
+      final colon = trimmed.indexOf(':');
+      if (colon > 0 && colon == trimmed.length - 1) {
+        currentServer = unquoteYaml(trimmed.substring(0, colon));
+        serverIndent = indent;
+        inEnvs = false;
+        if (currentServer.isNotEmpty) {
+          servers.putIfAbsent(currentServer, () => <String, Object?>{});
+        }
+      }
+      continue;
+    }
+
+    if (currentServer == null) continue;
+    final target = servers[currentServer]!;
+
+    if (inEnvs) {
+      final colon = trimmed.indexOf(':');
+      if (colon > 0) {
+        final k = unquoteYaml(trimmed.substring(0, colon));
+        if (k.isNotEmpty) {
+          final envList = (target['env'] as List<String>?) ?? <String>[];
+          if (!envList.contains(k)) envList.add(k);
+          target['env'] = envList;
+        }
+      }
+      continue;
+    }
+
+    final colon = trimmed.indexOf(':');
+    if (colon <= 0) continue;
+    final key = unquoteYaml(trimmed.substring(0, colon));
+    final val = trimmed.substring(colon + 1).trim();
+
+    if (key == 'envs' || key == 'env') {
+      if (val.isEmpty) {
+        inEnvs = true;
+        envsIndent = indent;
+      }
+    } else if (key == 'cmd' || key == 'command') {
+      final cleaned = unquoteYaml(val);
+      if (cleaned.isNotEmpty) target['command'] = cleaned;
+    } else if (key == 'uri' || key == 'url' || key == 'serverUrl' || key == 'httpUrl') {
+      final cleaned = unquoteYaml(val);
+      if (cleaned.isNotEmpty) target['url'] = cleaned;
+    } else if (key == 'enabled') {
+      if (val.toLowerCase() == 'false') target['enabled'] = false;
+    } else if (key == 'disabled') {
+      if (val.toLowerCase() == 'true') target['disabled'] = true;
+    } else if (key == 'type' && val.toLowerCase() == 'builtin') {
+      // Skip Goose built-in non-MCP extensions (e.g. developer, computercontroller).
+      target['enabled'] = false;
+    }
+  }
+  return servers;
+}
+
+Object? _lookupNestedKey(Map<Object?, Object?> root, String dottedKey) {
+  Object? cur = root;
+  for (final seg in dottedKey.split('.')) {
+    if (seg.isEmpty) continue;
+    if (cur is! Map) return null;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+List<McpEntry> _scanMcps(
+  String home,
+  String xdg,
+  Map<String, String> env,
+  List<AnalyzableAgent> discoveredAgents,
+) {
   final jsonSources = <(String, String, String, int)>[
     (
       'Claude Code',
@@ -1101,7 +1291,7 @@ List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
       maxConfigBytes,
     ),
     (
-      'GitHub Copilot CLI',
+      'Copilot CLI',
       p.join(home, '.copilot', 'mcp-config.json'),
       'mcpServers',
       maxConfigBytes,
@@ -1118,7 +1308,38 @@ List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
       'mcpServers',
       maxConfigBytes,
     ),
+    (
+      'Cursor',
+      p.join(home, '.cursor', 'mcp.json'),
+      'mcpServers',
+      maxConfigBytes,
+    ),
+    (
+      'Windsurf',
+      p.join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+      'mcpServers',
+      maxConfigBytes,
+    ),
   ];
+
+  final tomlSources = <(String, String)>[
+    ('Codex', p.join(home, '.codex', 'config.toml')),
+  ];
+
+  final yamlSources = <(String, String, String)>[
+    ('Goose', p.join(xdg, 'goose', 'config.yaml'), 'extensions'),
+  ];
+
+  for (final a in discoveredAgents) {
+    if (!a.isAddon || a.configPath.isEmpty) continue;
+    if (a.configStyle == 'toml') {
+      tomlSources.add((a.label, a.configPath));
+    } else if (a.configStyle == 'yaml') {
+      yamlSources.add((a.label, a.configPath, a.configKey));
+    } else {
+      jsonSources.add((a.label, a.configPath, a.configKey, maxConfigBytes));
+    }
+  }
 
   final merged = <String, _MutableMcp>{};
   final allowedRoots = <String>[home];
@@ -1159,7 +1380,9 @@ List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
       continue;
     }
     if (data is! Map) continue;
-    final section = data[sectionKey];
+    final section = sectionKey.contains('.')
+        ? _lookupNestedKey(data, sectionKey)
+        : data[sectionKey];
     if (section is! Map) continue;
     for (final e in section.entries) {
       if (e.key is! String) continue;
@@ -1167,16 +1390,31 @@ List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
     }
   }
 
-  // Codex TOML (~/.codex/config.toml -> [mcp_servers.<name>])
-  final codexRaw = _readSafeText(
-    p.join(home, '.codex', 'config.toml'),
-    maxConfigBytes,
-    allowSymlinkUnder: allowedRoots,
-  );
-  if (codexRaw != null) {
-    final servers = _parseCodexTomlMcps(codexRaw);
+  // TOML sources (Codex + any TOML add-on agents)
+  for (final (agentLabel, path) in tomlSources) {
+    final raw = _readSafeText(
+      path,
+      maxConfigBytes,
+      allowSymlinkUnder: allowedRoots,
+    );
+    if (raw == null) continue;
+    final servers = _parseCodexTomlMcps(raw);
     for (final e in servers.entries) {
-      record(_parseMcpEntry(e.key, e.value, 'Codex', home, env));
+      record(_parseMcpEntry(e.key, e.value, agentLabel, home, env));
+    }
+  }
+
+  // YAML sources (Goose + any YAML add-on agents)
+  for (final (agentLabel, path, sectionKey) in yamlSources) {
+    final raw = _readSafeText(
+      path,
+      maxConfigBytes,
+      allowSymlinkUnder: allowedRoots,
+    );
+    if (raw == null) continue;
+    final servers = _parseYamlMcps(raw, sectionKey: sectionKey);
+    for (final e in servers.entries) {
+      record(_parseMcpEntry(e.key, e.value, agentLabel, home, env));
     }
   }
 
@@ -1195,9 +1433,10 @@ List<McpEntry> _scanMcps(String home, String xdg, Map<String, String> env) {
 List<AssistantWeight> _buildAssistantsSummary(
   List<RuleEntry> rules,
   List<SkillEntry> skills,
-  List<McpEntry> mcps,
-) {
-  final names = <String>{};
+  List<McpEntry> mcps, {
+  Iterable<String> installedAgents = const <String>[],
+}) {
+  final names = <String>{...installedAgents};
   for (final r in rules) {
     names.addAll(r.agents);
   }
@@ -1351,11 +1590,33 @@ SetupAnalysis analyzeSetup({
   final resolvedHome = _resolveHome(home, env);
   if (resolvedHome.isEmpty) return const SetupAnalysis.empty();
   final resolvedXdg = _resolveXdg(xdgConfig, resolvedHome, env);
+  final effectiveEnv = mergeEnvironmentDPath(
+    env,
+    home: resolvedHome,
+    xdg: resolvedXdg,
+  );
+  final discoveredAgents = listAnalyzableAgents(
+    home: resolvedHome,
+    xdgConfig: resolvedXdg,
+    environment: effectiveEnv,
+  );
+  final installedLabels = <String>[
+    for (final a in discoveredAgents)
+      if (a.installed) a.label,
+    if (Directory(p.join(resolvedHome, '.cursor')).existsSync()) 'Cursor',
+    if (Directory(p.join(resolvedHome, '.codeium', 'windsurf')).existsSync())
+      'Windsurf',
+  ];
 
-  final rules = _scanRules(resolvedHome, resolvedXdg);
-  final skills = _scanSkills(resolvedHome);
-  final mcps = _scanMcps(resolvedHome, resolvedXdg, env);
-  final assistants = _buildAssistantsSummary(rules, skills, mcps);
+  final rules = _scanRules(resolvedHome, resolvedXdg, discoveredAgents);
+  final skills = _scanSkills(resolvedHome, resolvedXdg, discoveredAgents);
+  final mcps = _scanMcps(resolvedHome, resolvedXdg, effectiveEnv, discoveredAgents);
+  final assistants = _buildAssistantsSummary(
+    rules,
+    skills,
+    mcps,
+    installedAgents: installedLabels,
+  );
   final tips = _buildTips(rules, skills, mcps, assistants);
 
   return SetupAnalysis(

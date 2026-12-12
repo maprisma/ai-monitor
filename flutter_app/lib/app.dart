@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -100,8 +101,8 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
           UpdateApp(
             id: 'ai-monitor',
             repo: 'maprisma/ai-monitor',
-            assetPrefix: 'Maprisma-AI-Monitor',
-            version: '0.2.8',
+            assetPrefix: 'Maprisma-AI-Journal',
+            version: _readInstalledAppVersion(),
           ),
           language: widget.state.i18n.effectiveLanguage,
         );
@@ -122,6 +123,25 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     if (widget.enableWindowKeepers) {
       _initWindowSizeKeeper();
     }
+  }
+
+  static String _readInstalledAppVersion({String fallback = '0.3.1'}) {
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final file = File('$exeDir/data/flutter_assets/version.json');
+      if (file.existsSync()) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map) {
+          final raw = decoded['version'];
+          if (raw is String && raw.trim().isNotEmpty) {
+            return raw.trim().split('+').first;
+          }
+        }
+      }
+    } on Object {
+      // Fall back to compile-time fallback (e.g. under flutter_tester).
+    }
+    return fallback;
   }
 
   void _initWindowSizeKeeper() {

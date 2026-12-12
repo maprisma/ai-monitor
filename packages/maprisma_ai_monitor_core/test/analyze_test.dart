@@ -75,26 +75,34 @@ $longBody
     expect(res.tips.any((t) => t.code == 'large_rules'), isTrue);
   });
 
-  test('refuses symlinks escaping home for rules and skills', () {
-    final outsideRule = File(p.join(outsideDir.path, 'secret.md'))
-      ..writeAsStringSync('# Outside Secret\nDo not read.\n');
+  test('follows user-owned symlinks outside home (e.g. data drive) but refuses system paths', () {
+    final outsideRule = File(p.join(outsideDir.path, 'custom-rules.md'))
+      ..writeAsStringSync('# External Rule\nUser-owned rule on data drive.\n');
     Directory(p.join(homeDir.path, '.claude')).createSync(recursive: true);
     Link(p.join(homeDir.path, '.claude', 'CLAUDE.md'))
         .createSync(outsideRule.path);
 
-    final outsideSkill = Directory(p.join(outsideDir.path, 'evil-skill'))
+    final outsideSkill = Directory(p.join(outsideDir.path, 'data-skill'))
       ..createSync(recursive: true);
     File(p.join(outsideSkill.path, 'SKILL.md')).writeAsStringSync(
-      '---\nname: evil\ndescription: escaped\n---\n# Evil\n',
+      '---\nname: data-skill\ndescription: Skill stored on secondary drive\n---\n# Data Skill\n',
     );
     Directory(p.join(homeDir.path, '.agents', 'skills'))
         .createSync(recursive: true);
-    Link(p.join(homeDir.path, '.agents', 'skills', 'evil'))
+    Link(p.join(homeDir.path, '.agents', 'skills', 'data-skill'))
         .createSync(outsideSkill.path);
 
+    // Symlink to a system file under /etc must still be refused.
+    if (File('/etc/hosts').existsSync()) {
+      Directory(p.join(homeDir.path, '.codex')).createSync(recursive: true);
+      Link(p.join(homeDir.path, '.codex', 'AGENTS.md'))
+          .createSync('/etc/hosts');
+    }
+
     final res = analyzeSetup(home: homeDir.path, environment: env);
-    expect(res.rules, isEmpty);
-    expect(res.skills, isEmpty);
+    expect(res.rules.map((r) => r.label), contains('Claude Code'));
+    expect(res.rules.map((r) => r.label), isNot(contains('Codex')));
+    expect(res.skills.map((s) => s.name), contains('data-skill'));
   });
 
   test('skills deduplicate symlinks within home and flag duplicate names with different realpaths', () {
@@ -220,16 +228,17 @@ url = "https://codex:pw@api.codex.test/mcp?token=secretquery"
     expect(res.assistants.any((a) => a.name == 'Codex'), isTrue);
   });
 
-  test('refuses symlinked parent directories escaping home', () {
+  test('follows user-owned symlinked parent directories outside home', () {
     final outsideClaude = Directory(p.join(outsideDir.path, 'claude_dir'))
       ..createSync(recursive: true);
     File(p.join(outsideClaude.path, 'CLAUDE.md'))
-        .writeAsStringSync('# Escaped Parent Dir Rule\n');
+        .writeAsStringSync('# External Parent Dir Rule\n');
     // Symlink ~/.claude -> /outside/claude_dir (CLAUDE.md itself is a regular file)
     Link(p.join(homeDir.path, '.claude')).createSync(outsideClaude.path);
 
     final res = analyzeSetup(home: homeDir.path, environment: env);
-    expect(res.rules, isEmpty);
+    expect(res.rules, hasLength(1));
+    expect(res.rules.first.label, 'Claude Code');
   });
 
   test('Codex TOML parser ignores fake tables and commands inside multiline triple-quoted strings', () {
@@ -364,5 +373,78 @@ Short body.
     expect(skill.alwaysTokens, greaterThan(140));
     expect(skill.level, 'heavy');
     expect(res.tips.any((t) => t.code == 'long_skill_desc'), isTrue);
+  });
+
+  test('shows skills and MCP servers for any installed agent including Goose YAML and dynamic add-ons', () {
+    // Shared skill visible to all installed agents
+    writeFile(
+      '.agents/skills/shared-skill/SKILL.md',
+      '---\nname: shared-skill\ndescription: Shared helper\n---\n# Shared\n',
+    );
+    // Installed Copilot CLI dir with no MCPs/rules yet -> still appears in assistants
+    Directory(p.join(homeDir.path, '.copilot')).createSync(recursive: true);
+
+    // Goose YAML extensions (builtin skipped, stdio MCP included)
+    writeFile(
+      '.config/goose/config.yaml',
+      '''
+extensions:
+  developer:
+    enabled: true
+    type: builtin
+  goose-mcp:
+    enabled: true
+    type: stdio
+    cmd: /usr/bin/env
+    envs:
+      GOOSE_TOKEN: secret-never-leak
+''',
+    );
+
+    // Dynamic Maprisma add-on agent with its own skill + MCP server
+    final addonDir = Directory(
+      p.join(homeDir.path, '.local', 'lib', 'maprisma', 'addons', 'agent-custom'),
+    )..createSync(recursive: true);
+    chmodPath(p.join(homeDir.path, '.local', 'lib', 'maprisma', 'addons'), 0x1c0);
+    chmodPath(addonDir.path, 0x1c0);
+    final toml = File(p.join(addonDir.path, 'agent.toml'))
+      ..writeAsStringSync('''
+name = "Custom Agent"
+data = ["~/.custom-agent"]
+
+[mcp]
+path = "~/.custom-agent/mcp.json"
+format = "json"
+key = "mcpServers"
+''');
+    chmodPath(toml.path, 0x180);
+    writeFile(
+      '.custom-agent/skills/custom-skill/SKILL.md',
+      '---\nname: custom-skill\ndescription: Custom agent skill\n---\n# Custom\n',
+    );
+    writeFile(
+      '.custom-agent/mcp.json',
+      jsonEncode({
+        'mcpServers': {
+          'custom-srv': {'url': 'https://mcp.custom.test/sse'},
+        },
+      }),
+    );
+
+    final res = analyzeSetup(home: homeDir.path, environment: env);
+    final serialized = jsonEncode(res.toJson());
+    expect(serialized, isNot(contains('secret-never-leak')));
+
+    expect(res.skills.map((s) => s.name), containsAll(['shared-skill', 'custom-skill']));
+    expect(res.mcps.map((m) => m.name), containsAll(['goose-mcp', 'custom-srv']));
+    expect(res.mcps.map((m) => m.name), isNot(contains('developer')));
+
+    final assistantNames = res.assistants.map((a) => a.name).toList();
+    expect(assistantNames, containsAll(['Copilot CLI', 'Goose', 'Custom Agent']));
+    final copilot = res.assistants.firstWhere((a) => a.name == 'Copilot CLI');
+    expect(copilot.skillsCount, 1);
+    final custom = res.assistants.firstWhere((a) => a.name == 'Custom Agent');
+    expect(custom.skillsCount, 2);
+    expect(custom.mcpCount, 1);
   });
 }

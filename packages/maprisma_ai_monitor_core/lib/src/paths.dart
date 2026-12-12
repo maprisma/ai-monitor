@@ -55,6 +55,70 @@ String resolveXdgDir(
   return p.join(home, homeFallback);
 }
 
+/// Merge `PATH=` entries from `$xdg/environment.d/*.conf` into [env] so
+/// desktop/AppImage sessions find user-installed AI CLIs (e.g. `/mnt/Data/Ai/bin`).
+Map<String, String> mergeEnvironmentDPath(
+  Map<String, String> env, {
+  required String home,
+  required String xdg,
+}) {
+  final dir = Directory(p.join(xdg, 'environment.d'));
+  if (!dir.existsSync()) return env;
+  List<FileSystemEntity> entries;
+  try {
+    entries = dir.listSync(followLinks: false);
+  } on FileSystemException {
+    return env;
+  }
+  entries.sort((a, b) => a.path.compareTo(b.path));
+  final currentPath = env['PATH'] ?? '';
+  final parts = <String>[
+    for (final seg in currentPath.split(':'))
+      if (seg.isNotEmpty) seg,
+  ];
+  final seen = parts.toSet();
+  var changed = false;
+
+  for (final entry in entries) {
+    if (!entry.path.endsWith('.conf')) continue;
+    final st = fileIdentity(entry.path, noFollow: false);
+    if (st == null || (st.mode & 0xf000) != 0x8000 || st.size > 64 * 1024) {
+      continue;
+    }
+    String text;
+    try {
+      text = File(entry.path).readAsStringSync();
+    } on Object {
+      continue;
+    }
+    for (final rawLine in text.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      if (!line.startsWith('PATH=')) continue;
+      var val = line.substring('PATH='.length).trim();
+      if (val.length >= 2 &&
+          ((val.startsWith('"') && val.endsWith('"')) ||
+              (val.startsWith("'") && val.endsWith("'")))) {
+        val = val.substring(1, val.length - 1);
+      }
+      val = val
+          .replaceAll(r'${PATH}', currentPath)
+          .replaceAll(r'$PATH', currentPath)
+          .replaceAll(r'${HOME}', home)
+          .replaceAll(r'$HOME', home);
+      for (final seg in val.split(':')) {
+        final s = seg.trim();
+        if (s.isNotEmpty && seen.add(s)) {
+          parts.add(s);
+          changed = true;
+        }
+      }
+    }
+  }
+  if (!changed) return env;
+  return <String, String>{...env, 'PATH': parts.join(':')};
+}
+
 /// Default work log directory: `$XDG_DATA_HOME/ai-monitor` (`~/.local/share/ai-monitor`).
 String defaultDataDir({Map<String, String>? environment}) =>
     p.join(resolveXdgDir('XDG_DATA_HOME', '.local/share', environment: environment), appDirName);
