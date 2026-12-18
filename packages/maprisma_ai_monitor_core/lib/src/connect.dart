@@ -723,9 +723,10 @@ List<String> resolveServerCommand({
     }
   }
 
+  final binName = Platform.isWindows ? '$appMcpBinaryName.exe' : appMcpBinaryName;
   for (final candidate in <String>[
-    p.join(exeDir, 'bin', appMcpBinaryName),
-    p.join(exeDir, appMcpBinaryName),
+    p.join(exeDir, binName),
+    p.join(exeDir, 'bin', binName),
   ]) {
     if (!_isEphemeralMountPath(candidate) && executableByUser(candidate)) {
       return <String>[candidate];
@@ -743,7 +744,7 @@ List<String> resolveServerCommand({
       'Run the AppImage directly so APPIMAGE is set, or install the tarball/package.',
     );
   }
-  return <String>[p.join(exeDir, 'bin', appMcpBinaryName)];
+  return <String>[p.join(exeDir, Platform.isWindows ? binName : p.join('bin', binName))];
 }
 
 bool _listEquals(List<String> a, List<String> b) {
@@ -765,7 +766,9 @@ bool _isPluginLauncherArgv(List<String> argv) {
 bool _isAppBinaryArgv(List<String> argv) {
   if (argv.length == 1) {
     final head = argv.first;
-    return p.isAbsolute(head) && p.basename(head) == appMcpBinaryName;
+    final base = p.basename(head);
+    final lower = base.toLowerCase();
+    return p.isAbsolute(head) && (base == appMcpBinaryName || lower == '$appMcpBinaryName.exe');
   }
   if (argv.length == 2 && argv[1] == 'mcp') {
     final head = argv.first;

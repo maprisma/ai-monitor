@@ -1,7 +1,7 @@
 name: maprisma_ai_monitor
 description: Maprisma AI Journal — a private, plain-language journal of what AI assistants do for you, with Everyday/Developer modes and a read-only Analyze tab.
 publish_to: 'none'
-version: 0.3.3+15
+version: 0.3.4+16
 
 environment:
   sdk: ^3.9.0
@@ -16,13 +16,13 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_core_kit
       tag_pattern: v{{version}}
-    version: ^0.8.10
+    version: ^0.8.11
   maprisma_ui:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_ui
       tag_pattern: v{{version}}
-    version: ^0.8.10
+    version: ^0.8.11
   path: ^1.9.1
   sqlite3_flutter_libs: ^0.5.34
 

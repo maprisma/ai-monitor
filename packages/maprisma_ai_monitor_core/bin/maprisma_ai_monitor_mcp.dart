@@ -33,7 +33,7 @@ Future<void> main(List<String> args) async {
     if (!controller.isClosed) controller.close();
   }
 
-  final sigterm = ProcessSignal.sigterm.watch().listen(handleSignal);
+  final sigterm = Platform.isWindows ? null : ProcessSignal.sigterm.watch().listen(handleSignal);
   final sigint = ProcessSignal.sigint.watch().listen(handleSignal);
 
   var code = 0;
@@ -45,7 +45,7 @@ Future<void> main(List<String> args) async {
   } on Object {
     // Broken pipe or closed stdout: server.serve already ran shutdown().
   } finally {
-    await sigterm.cancel();
+    await sigterm?.cancel();
     await sigint.cancel();
     await sub.cancel();
   }
