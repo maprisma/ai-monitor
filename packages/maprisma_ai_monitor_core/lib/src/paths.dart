@@ -48,9 +48,18 @@ String resolveXdgDir(
   if (value.isNotEmpty && p.isAbsolute(value)) {
     return value;
   }
-  final home = env['HOME'] ?? '';
+  final home = env['HOME'] ?? env['USERPROFILE'] ?? '';
   if (home.isEmpty) {
     throw StoreError('Cannot determine the home folder (HOME is not set).');
+  }
+  if (Platform.isWindows || (!env.containsKey('HOME') && env.containsKey('USERPROFILE'))) {
+    return switch (envVar) {
+      'XDG_CONFIG_HOME' => xdgConfigHome(env),
+      'XDG_DATA_HOME' => xdgDataHome(env),
+      'XDG_STATE_HOME' => xdgStateHome(env),
+      'XDG_CACHE_HOME' => xdgCacheHome(env),
+      _ => p.join(home, homeFallback),
+    };
   }
   return p.join(home, homeFallback);
 }
@@ -62,6 +71,7 @@ Map<String, String> mergeEnvironmentDPath(
   required String home,
   required String xdg,
 }) {
+  if (!Platform.isLinux) return env;
   final dir = Directory(p.join(xdg, 'environment.d'));
   if (!dir.existsSync()) return env;
   List<FileSystemEntity> entries;
@@ -133,7 +143,7 @@ String defaultConfigPath({Map<String, String>? environment}) => p.join(
 /// Default Markdown export folder: `~/Documents/AI Monitor`.
 String defaultExportDir({Map<String, String>? environment}) {
   final env = environment ?? Platform.environment;
-  final home = env['HOME'] ?? '';
+  final home = env['HOME'] ?? env['USERPROFILE'] ?? '';
   if (home.isEmpty) {
     throw StoreError('Cannot determine the home folder (HOME is not set).');
   }

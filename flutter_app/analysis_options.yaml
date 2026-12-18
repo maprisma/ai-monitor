@@ -4,6 +4,7 @@ analyzer:
   exclude:
     - build/**
     - linux/**
+    - windows/**
   language:
     strict-casts: false
     strict-inference: false

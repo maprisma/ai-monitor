@@ -639,7 +639,7 @@ final class _Ctx {
        explicitHome = home != null {
     final baseEnv = environment ?? Platform.environment;
     if (home == null) {
-      final rawHome = baseEnv['HOME'] ?? '';
+      final rawHome = baseEnv['HOME'] ?? baseEnv['USERPROFILE'] ?? '';
       if (rawHome.isEmpty) {
         throw ConnectError('Cannot determine the home folder (HOME is not set).');
       }

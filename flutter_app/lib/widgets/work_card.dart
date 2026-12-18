@@ -60,7 +60,9 @@ class _WorkCardState extends State<WorkCard> {
         await opener(safeUrl);
         return;
       }
-      final result = await Process.run('xdg-open', [safeUrl]);
+      final result = Platform.isWindows
+          ? await Process.run('rundll32.exe', ['url.dll,FileProtocolHandler', safeUrl])
+          : await Process.run('xdg-open', [safeUrl]);
       if (result.exitCode != 0 && context.mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(

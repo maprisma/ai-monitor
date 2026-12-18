@@ -6,6 +6,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
@@ -23,6 +24,7 @@ ProcStatInfo? readProcStat(
   int? pid, {
   String procRoot = '/proc',
 }) {
+  if (!Platform.isLinux) return null;
   if (pid == null || pid < 1 || pid > maxPid) return null;
   final statPath = p.join(procRoot, '$pid', 'stat');
   final identity = fileIdentity(statPath, noFollow: true);
@@ -51,6 +53,7 @@ int? readStarttime(int? pid, {String procRoot = '/proc'}) =>
 
 /// This process's own start time (`/proc/self/stat` field 22), or `null`.
 int? ownStarttime({String statPath = '/proc/self/stat'}) {
+  if (!Platform.isLinux) return null;
   final bytes = readRegularBytes(
     statPath,
     maxBytes: procStatReadLimit,
@@ -74,6 +77,7 @@ bool isOwnerAlive(
   String procRoot = '/proc',
   int? expectedUid,
 }) {
+  if (!Platform.isLinux) return true;
   final info = readProcStat(pid, procRoot: procRoot);
   if (info == null) return false;
   final uid = expectedUid ?? fileOwnerUid;

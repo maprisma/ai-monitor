@@ -322,7 +322,7 @@ String? _realpathOrNull(String path) {
 }
 
 String _resolveHome(String? home, Map<String, String> env) {
-  final raw = home ?? env['HOME'] ?? Platform.environment['HOME'] ?? '';
+  final raw = home ?? env['HOME'] ?? env['USERPROFILE'] ?? Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
   if (raw.isEmpty) return '';
   return _realpathOrNull(raw) ?? p.normalize(p.absolute(raw));
 }
