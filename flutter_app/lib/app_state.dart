@@ -142,6 +142,10 @@ class AppState extends ChangeNotifier {
   bool sortOpen = false;
   List<Map<String, Object?>> uncategorisedTopics = const [];
   List<Map<String, Object?>> historyDaysData = const [];
+  int historyShownCount = 0;
+  int historyTotalCount = 0;
+  bool get historyTruncated => historyTotalCount > historyShownCount;
+  int historySearchFocusTick = 0;
   List<String> knownTopics = const [];
   List<String> knownAgents = const [];
 
@@ -658,6 +662,22 @@ class AppState extends ChangeNotifier {
         group: historyGroup,
         query: trimmedQuery.isEmpty ? null : trimmedQuery,
       );
+      final shown = historyDaysData.fold<int>(
+        0,
+        (sum, day) => sum + ((day['works'] as List?)?.length ?? 0),
+      );
+      historyShownCount = shown;
+      try {
+        historyTotalCount = s.countWorks(
+          days: historyDays,
+          topic: historyTopic,
+          agent: historyAgent,
+          group: historyGroup,
+          query: trimmedQuery.isEmpty ? null : trimmedQuery,
+        );
+      } on Object {
+        historyTotalCount = shown;
+      }
       // §8.14: Sort now lists the uncategorised topics of all time.
       final uncat = s.report(
         days: null,
@@ -761,6 +781,24 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Up to 8 most active unmuted topic display names for Quick Note chips.
+  List<String> get recentUnmutedTopics {
+    final active = topics
+        .where((t) => !t.muted && t.topic.trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) {
+        final c = b.works.compareTo(a.works);
+        return c != 0 ? c : a.topic.toLowerCase().compareTo(b.topic.toLowerCase());
+      });
+    final out = <String>[];
+    final seen = <String>{};
+    for (final t in active) {
+      if (seen.add(t.topic)) out.add(t.topic);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
   /// Log a manual quick note (e.g. from ChatGPT/Claude/Gemini Web) via [Store.log].
   /// Returns `null` on success, or an error message on failure.
   String? logQuickNote({
@@ -769,6 +807,7 @@ class AppState extends ChangeNotifier {
     String? topic,
     String? agent,
     int durationMinutes = 5,
+    DateTime? endedAt,
     String? repoName,
     String? githubUrl,
   }) {
@@ -777,6 +816,19 @@ class AppState extends ChangeNotifier {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty) {
       return 'A title is required.';
+    }
+    if (endedAt != null) {
+      final nowUtc = _clock != null
+          ? DateTime.fromMillisecondsSinceEpoch(_clock() * 1000, isUtc: true)
+          : DateTime.now().toUtc();
+      final endUtc = endedAt.toUtc();
+      if (endUtc.isAfter(nowUtc.add(const Duration(seconds: 60)))) {
+        return i18n.tr('quickLogFutureTime');
+      }
+      if (retentionDays != null &&
+          endUtc.isBefore(nowUtc.subtract(Duration(days: retentionDays!)))) {
+        return i18n.tr('quickLogOutOfRetention', [retentionDays!]);
+      }
     }
     final cleanSummary = (summary ?? '').trim();
     final effectiveSummary = cleanSummary.isEmpty ? cleanTitle : cleanSummary;
@@ -790,6 +842,8 @@ class AppState extends ChangeNotifier {
         effectiveSummary,
         topic: cleanTopic.isEmpty ? null : cleanTopic,
         agent: cleanAgent.isEmpty ? null : cleanAgent,
+        client: manualEntryClient,
+        endedAt: endedAt?.toUtc().toIso8601String(),
         durationMinutes: durationMinutes,
         repoName: cleanRepo.isEmpty ? null : cleanRepo,
         githubUrl: cleanUrl.isEmpty ? null : cleanUrl,
@@ -801,6 +855,64 @@ class AppState extends ChangeNotifier {
       return null;
     } on TopicMuted {
       return i18n.tr('topicOffMsg', [cleanTopic.isEmpty ? defaultTopic : cleanTopic]);
+    } on StoreError catch (e) {
+      return e.message;
+    } on Object catch (e) {
+      return e.toString();
+    }
+  }
+
+  /// Edit a finished work's title and summary from the GUI.
+  /// Returns `null` on success, or an error message on failure.
+  String? editFinishedWork(
+    String workId, {
+    required String title,
+    required String summary,
+    String? expectedUpdatedAt,
+  }) {
+    final s = _store;
+    if (s == null) return storeError ?? 'Storage is unavailable.';
+    try {
+      s.editFinishedWork(
+        workId,
+        title: title,
+        summary: summary,
+        expectedUpdatedAt: expectedUpdatedAt,
+      );
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      _lastFileStamp = _computeFileStamp();
+      notifyListeners();
+      return null;
+    } on StoreError catch (e) {
+      return e.message;
+    } on Object catch (e) {
+      return e.toString();
+    }
+  }
+
+  /// Delete a single finished work entry from the GUI (with explicit confirmation).
+  /// Returns `null` on success, or an error message on failure.
+  String? deleteFinishedWork(String workId, {String? expectedUpdatedAt}) {
+    final s = _store;
+    if (s == null) return storeError ?? 'Storage is unavailable.';
+    try {
+      final deleted = s.deleteFinishedWork(
+        workId,
+        confirm: true,
+        expectedUpdatedAt: expectedUpdatedAt,
+      );
+      if (!deleted) {
+        _reloadWorkData(forcePageRefresh: true);
+        _reloadSettingsAndTopics();
+        notifyListeners();
+        return 'This task no longer exists.';
+      }
+      _reloadWorkData(forcePageRefresh: true);
+      _reloadSettingsAndTopics();
+      _lastFileStamp = _computeFileStamp();
+      notifyListeners();
+      return null;
     } on StoreError catch (e) {
       return e.message;
     } on Object catch (e) {
@@ -1251,6 +1363,7 @@ class AppState extends ChangeNotifier {
         groupLabel: (id, _) => groupName(id),
         targetDir: targetDir,
         environment: _environment,
+        includeUsage: isDeveloperMode,
       );
       exportMessage = i18n.tr('savedTo', [path]);
       exportError = false;
@@ -1498,6 +1611,18 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     return false;
+  }
+
+  void focusHistorySearch() {
+    tab = MonitorTab.history;
+    if (settingsOpen) _closeGroupEditors();
+    settingsOpen = false;
+    helpOpen = false;
+    sortOpen = false;
+    clearConfirmPrompts();
+    _reloadHistory();
+    historySearchFocusTick++;
+    notifyListeners();
   }
 
   void openSort() {

@@ -53,7 +53,8 @@ class StatsPage extends StatelessWidget {
           if (state.isDeveloperMode && (inTok != null || outTok != null))
             _KpiCard(
               label: i18n.tr('kpiTokens'),
-              value: '${inTok ?? 0} in / ${outTok ?? 0} out',
+              value: _formatTokenPair(inTok, outTok),
+              tooltip: _formatTokenPairExact(inTok, outTok),
             ),
           if (state.isDeveloperMode && costUsd != null)
             _KpiCard(
@@ -176,7 +177,9 @@ class StatsPage extends StatelessWidget {
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
                               child: Text(
-                                i18n.tr('dailyActivity'),
+                                state.statsPeriod == 'all'
+                                    ? i18n.tr('dailyActivityLast30')
+                                    : i18n.tr('dailyActivity'),
                                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -265,15 +268,16 @@ class StatsPage extends StatelessWidget {
 }
 
 class _KpiCard extends StatelessWidget {
-  const _KpiCard({required this.label, required this.value});
+  const _KpiCard({required this.label, required this.value, this.tooltip});
 
   final String label;
   final String value;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
+    final card = Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -296,6 +300,7 @@ class _KpiCard extends StatelessWidget {
         ),
       ),
     );
+    return tooltip == null ? card : Tooltip(message: tooltip!, child: card);
   }
 }
 
@@ -635,13 +640,27 @@ int? _sumRowTokens(List<Map<String, Object?>> rows) {
   return any && total > 0 ? total : null;
 }
 
-String _formatCompactTokens(int total) {
-  if (total < 1000) return '$total tok';
+String _formatCompactCount(int total) {
+  if (total < 1000) return '$total';
   if (total < 1000000) {
     final k = total / 1000.0;
-    return '${k.toStringAsFixed(total >= 10000 ? 0 : 1)}k tok';
+    return '${k.toStringAsFixed(total >= 10000 ? 0 : 1)}k';
   }
-  return '${(total / 1000000.0).toStringAsFixed(1)}M tok';
+  return '${(total / 1000000.0).toStringAsFixed(1)}M';
+}
+
+String _formatCompactTokens(int total) => '${_formatCompactCount(total)} tok';
+
+String _formatTokenPair(int? inTok, int? outTok) {
+  final inStr = inTok == null ? '—' : _formatCompactCount(inTok);
+  final outStr = outTok == null ? '—' : _formatCompactCount(outTok);
+  return '$inStr in / $outStr out';
+}
+
+String _formatTokenPairExact(int? inTok, int? outTok) {
+  final inStr = inTok == null ? 'not reported' : '$inTok';
+  final outStr = outTok == null ? 'not reported' : '$outTok';
+  return '$inStr in / $outStr out';
 }
 
 String _topicMetricsText({

@@ -106,7 +106,7 @@ void main() {
     // Everyday mode hides tokens, cost, reported USD billing cost, and Group × agent on Stats
     state.setTab(MonitorTab.stats);
     await tester.pumpAndSettle();
-    expect(find.text('1200 in / 800 out'), findsNothing);
+    expect(find.text('1.2k in / 800 out'), findsNothing);
     expect(find.text(r'$0.42'), findsNothing);
     expect(find.textContaining('0.42 USD'), findsNothing);
     expect(find.text('Group × agent'), findsNothing);
@@ -134,7 +134,7 @@ void main() {
     // Developer mode shows tokens, cost, reported USD billing cost, and Group × agent on Stats
     state.setTab(MonitorTab.stats);
     await tester.pumpAndSettle();
-    expect(find.text('1200 in / 800 out'), findsOneWidget);
+    expect(find.text('1.2k in / 800 out'), findsOneWidget);
     expect(find.text(r'$0.42'), findsWidgets);
     expect(find.textContaining('0.42 USD'), findsOneWidget);
     expect(find.text('Group × agent'), findsOneWidget);

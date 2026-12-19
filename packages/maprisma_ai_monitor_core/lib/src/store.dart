@@ -41,6 +41,7 @@ const int pruneBatchSize = 500;
 const int pruneMaxBatches = 10;
 const int maxTokens = 10000000000000; // 10^13
 const double maxCostUsd = 1000000.0;
+const String manualEntryClient = 'manual-quick-note';
 
 const List<String> workStatuses = <String>['active', 'paused', 'done'];
 const List<String> finishOutcomes = <String>['done', 'partial', 'cancelled'];
@@ -1044,6 +1045,7 @@ class Store {
     Object? model,
     Object? client,
     Object? startedAt,
+    Object? endedAt,
     Object? durationMinutes = 5,
     Object? tags,
     Object? inputTokens,
@@ -1088,16 +1090,39 @@ class Store {
 
     late final int startTs;
     late final int endTs;
-    if (startedAt != null) {
+    late final int effectiveDuration;
+    if (endedAt != null) {
+      final parsedEnd = _parseUserTime(endedAt);
+      if (parsedEnd > now + 60) {
+        throw StoreError('ended_at lies in the future.');
+      }
+      endTs = parsedEnd < now ? parsedEnd : now;
+      if (startedAt != null) {
+        final parsedStart = _parseUserTime(startedAt);
+        if (parsedStart > endTs) {
+          throw StoreError('started_at must not be after ended_at.');
+        }
+        startTs = parsedStart;
+        effectiveDuration = (endTs - startTs).clamp(0, maxDurationMinutes * 60);
+      } else {
+        startTs = endTs - duration;
+        effectiveDuration = duration;
+      }
+    } else if (startedAt != null) {
       final parsedStart = _parseUserTime(startedAt);
       if (parsedStart > now + 60) {
         throw StoreError('started_at lies in the future.');
       }
       startTs = parsedStart < now ? parsedStart : now;
-      endTs = (startTs + duration) < now ? (startTs + duration) : now;
+      final rawEnd = startTs + duration;
+      endTs = rawEnd < now ? rawEnd : now;
+      effectiveDuration = rawEnd > now
+          ? (endTs - startTs).clamp(0, duration)
+          : duration;
     } else {
       endTs = now;
       startTs = now - duration;
+      effectiveDuration = duration;
     }
 
     final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
@@ -1148,7 +1173,7 @@ class Store {
         'started_at': _isoUtc(startTs),
         'updated_at': _isoUtc(now),
         'ended_at': _isoUtc(endTs),
-        'active_seconds': duration,
+        'active_seconds': effectiveDuration,
         'paused_at': null,
         'input_tokens': collectTokens ? inTok : null,
         'output_tokens': collectTokens ? outTok : null,
@@ -1382,6 +1407,105 @@ class Store {
     }
   }
 
+  /// GUI-only transactional edit of a finished work's title and summary.
+  ///
+  /// Not exposed over MCP so agent ownership and write-only rules stay intact.
+  Map<String, Object?> editFinishedWork(
+    Object? workId, {
+    required Object? title,
+    required Object? summary,
+    String? expectedUpdatedAt,
+  }) => _guard((db) {
+    if (workId is! String || !_workIdRe.hasMatch(workId)) {
+      throw StoreError('Unknown work id.');
+    }
+    final cleanTitle = sanitizeText(title, fieldCaps['title']!);
+    if (cleanTitle.isEmpty) {
+      throw StoreError(
+        'A title is required: say in plain words what the work was about.',
+      );
+    }
+    final cleanSummary = sanitizeText(
+      summary,
+      fieldCaps['summary']!,
+      multiline: true,
+    );
+    if (cleanSummary.isEmpty) {
+      throw StoreError(
+        'A summary is required: one to three plain sentences about what was done.',
+      );
+    }
+
+    late final Row updated;
+    late final int now;
+    _tx(db, (conn) {
+      final row = _row(conn, workId);
+      if (row == null) {
+        throw StoreError('This task no longer exists.');
+      }
+      if (row['status'] != 'done') {
+        throw StoreError('Only finished tasks can be edited.');
+      }
+      if (expectedUpdatedAt != null &&
+          row['updated_at']?.toString() != expectedUpdatedAt) {
+        throw StoreError(
+          'This task was changed elsewhere. Refresh and try again.',
+        );
+      }
+      now = _now();
+      final ts = _isoUtc(now);
+      conn.execute(
+        'UPDATE works SET title = ?, summary = ?, updated_at = ? WHERE id = ?',
+        [cleanTitle, cleanSummary, ts, workId],
+      );
+      updated = _row(conn, workId)!;
+    });
+    _fixWalModes();
+    _refreshGroups();
+    return _withGroup(_workMap(updated, now), updated);
+  });
+
+  /// GUI-only transactional deletion of a single finished work entry and its notes.
+  ///
+  /// Uses `PRAGMA secure_delete = ON` and truncates the WAL afterwards.
+  /// Not exposed over MCP.
+  bool deleteFinishedWork(
+    Object? workId, {
+    bool confirm = false,
+    String? expectedUpdatedAt,
+  }) => _guard((db) {
+    if (!confirm) {
+      throw StoreError('Deleting a task needs confirm=true.');
+    }
+    if (workId is! String || !_workIdRe.hasMatch(workId)) {
+      throw StoreError('Unknown work id.');
+    }
+    db.execute('PRAGMA secure_delete = ON');
+    late final int deleted;
+    try {
+      deleted = _tx(db, (conn) {
+        final row = _row(conn, workId);
+        if (row == null) return 0;
+        if (row['status'] != 'done') {
+          throw StoreError('Only finished tasks can be deleted.');
+        }
+        if (expectedUpdatedAt != null &&
+            row['updated_at']?.toString() != expectedUpdatedAt) {
+          throw StoreError(
+            'This task was changed elsewhere. Refresh and try again.',
+          );
+        }
+        return _deleteWorks(conn, [workId]);
+      });
+    } finally {
+      db.execute('PRAGMA secure_delete = OFF');
+    }
+    if (deleted > 0) {
+      lastWalTruncated = _checkpointTruncate(db);
+    }
+    return deleted > 0;
+  });
+
   /// Fetch one work entry by id (including its `notes`), or `null`.
   Map<String, Object?>? get(Object? workId) => _guard((db) {
     if (workId is! String || !_workIdRe.hasMatch(workId)) return null;
@@ -1551,6 +1675,58 @@ class Store {
       params,
     );
     return rows.map((r) => _withGroup(_workMap(r, now), r)).toList();
+  });
+
+  /// Count works matching optional filters without row limit (used to surface
+  /// truncation when more works match than [list] returns).
+  int countWorks({
+    Object? days = 7,
+    Object? topic,
+    Object? agent,
+    Object? group,
+    Object? status = 'all',
+    Object? query,
+    bool includeRepo = true,
+  }) => _guard((db) {
+    const statusMap = <String, List<String>?>{
+      'all': null,
+      'active': ['active'],
+      'paused': ['paused'],
+      'done': ['done'],
+      'completed': ['done'],
+      'open': ['active', 'paused'],
+    };
+    final key = status ?? 'all';
+    if (key is! String || !statusMap.containsKey(key)) {
+      throw StoreError('status must be "active", "paused", "done" or "all".');
+    }
+    final now = _now();
+    _refreshGroups();
+    final win = _buildWindow(
+      days: days,
+      topic: topic,
+      agent: agent,
+      group: group,
+      query: query,
+      includeRepo: includeRepo,
+      now: now,
+      allowAll: false,
+    );
+    final where = List<String>.from(win.where);
+    final params = List<Object?>.from(win.params);
+
+    final statuses = statusMap[key];
+    if (statuses != null) {
+      final marks = List<String>.filled(statuses.length, '?').join(', ');
+      where.add('status IN ($marks)');
+      params.addAll(statuses);
+    }
+
+    final rows = db.select(
+      'SELECT COUNT(*) AS c FROM works WHERE ${where.join(' AND ')}',
+      params,
+    );
+    return rows.isEmpty ? 0 : (rows.first['c'] as num?)?.toInt() ?? 0;
   });
 
   /// Return currently open (active or paused) works with live `active_seconds`.

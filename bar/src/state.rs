@@ -147,8 +147,8 @@ pub fn status_lines(s: &Status) -> Vec<String> {
     let mut lines = vec![];
     match s.active {
         0 => {}
-        1 => lines.push(tr("1 agent active")),
-        n => lines.push(trf("{0} agents active", &[&n.to_string()])),
+        1 => lines.push(tr("1 task active")),
+        n => lines.push(trf("{0} tasks active", &[&n.to_string()])),
     }
     for task in s.live.iter().filter(|t| t.status != "paused").take(3) {
         let title = clean_snippet(&task.title, MAX_TITLE_CHARS);
@@ -173,7 +173,7 @@ pub fn status_lines(s: &Status) -> Vec<String> {
         n => lines.push(trf("{0} finished today", &[&n.to_string()])),
     }
     if lines.is_empty() {
-        lines.push(tr("No agent active right now"));
+        lines.push(tr("No active tasks right now"));
     }
     lines
 }
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(
             escaped,
             [
-                "1 agent active",
+                "1 task active",
                 "• &lt;b&gt;Fake &amp; &lt;img src=x&gt;&lt;/b&gt; (Agent&lt;1&gt;)",
             ]
         );
@@ -356,7 +356,7 @@ mod tests {
                 known: true,
                 ..Default::default()
             }),
-            ["No agent active right now"]
+            ["No active tasks right now"]
         );
         assert_eq!(
             status_lines(&Status {
@@ -371,7 +371,7 @@ mod tests {
                 ..Default::default()
             }),
             [
-                "1 agent active",
+                "1 task active",
                 "• Draft newsletter (Claude Code)",
                 "2 finished today",
             ]

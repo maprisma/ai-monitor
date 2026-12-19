@@ -276,4 +276,47 @@ void main() {
     expect(v2Db.readAsBytesSync(), beforeBytes);
     expect(v2Db.lastModifiedSync(), beforeMtime);
   });
+
+  test('exportReport includeUsage gates tokens/cost and countWorks counts past 100', () {
+    final store = makeStore();
+    addTearDown(store.close);
+    for (var i = 0; i < 105; i++) {
+      store.log(
+        'Task $i',
+        'Completed step $i.',
+        topic: 'Batch',
+        agent: 'Claude Code',
+        durationMinutes: 1,
+        inputTokens: i == 0 ? 1000 : null,
+        outputTokens: i == 0 ? 250 : null,
+        costUsd: i == 0 ? 0.05 : null,
+      );
+    }
+
+    expect(store.countWorks(days: 30), 105);
+    expect(store.list(days: 30, limit: maxListWorks).length, maxListWorks);
+
+    final exportDir = Directory(p.join(tempHome.path, 'exports_qw'))..createSync();
+    final mdNoUsage = exportReport(
+      store,
+      days: 30,
+      targetDir: exportDir.path,
+      environment: env,
+      includeUsage: false,
+    );
+    final textNoUsage = File(mdNoUsage).readAsStringSync();
+    expect(textNoUsage, isNot(contains('Tokens:')));
+    expect(textNoUsage, isNot(contains('Cost:')));
+
+    final mdWithUsage = exportReport(
+      store,
+      days: 30,
+      targetDir: exportDir.path,
+      environment: env,
+      includeUsage: true,
+    );
+    final textWithUsage = File(mdWithUsage).readAsStringSync();
+    expect(textWithUsage, contains('Tokens:'));
+    expect(textWithUsage, contains('Cost:'));
+  });
 }

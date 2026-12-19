@@ -163,6 +163,35 @@ class AiMonitorI18n {
         'Per-agent control: each agent card on the Map and Settings → Token collection per agent include a toggle. Switching an agent off skips its session logs, ignores forwarded usage, and drops token/cost fields for new tasks of that agent while still recording tasks and active time. Token and cost totals (including Stats → By topic) are shown only in Developer mode and hidden in Everyday mode.',
     'helpTokensLimits':
         'Limitations: many agents (such as Antigravity, Gemini CLI, Codex, Copilot CLI, Goose, LM Studio, or web chats) do not expose session token logs or know their own usage during MCP calls, so their token and cost fields stay empty unless reported. Session log imports match by agent and overlapping time window (±2 minutes) without overwriting already populated tasks, so long multi-task sessions may attach to only one task or remain unmatched. Reported tokens and costs are not official invoices (cached or reasoning tokens, subscription quotas, and discounts may differ); AI Journal does not estimate missing tokens, and real bills are on the provider\'s website.',
+    'historyTruncatedCount':
+        'Showing the latest {0} of {1} matching tasks. Narrow your filters or save a report to see older entries.',
+    'copyTextShownTip': 'Copy the {0} shown entries as plain text',
+    'dailyActivityLast30': 'Daily activity (last 30 days)',
+    'helpReadAnalyze':
+        'Analyze: read-only overview of your Rules, Skills, and MCP tools, estimated startup context per installed assistant, and health tips. Click any card to inspect its headings or details.',
+    'helpAnalyzeTitle': 'Analyze: covered agents & what is scanned',
+    'helpAnalyzeIntro':
+        'Analyze inspects your assistant setup read-only (never runs skill scripts or starts MCP servers; env values, HTTP headers, and URL credentials are excluded). Symlinks to user-owned files on data drives are followed; system paths are skipped.',
+    'helpAnalyzeSkipped':
+        'Not scanned and why: symlinks into system directories or files owned by other users (security), disabled MCP entries, and files exceeding size caps (256 KiB rules/skills, 1 MiB configs, 8 MiB ~/.claude.json).',
+    'workEdit': 'Edit entry',
+    'workEditTitle': 'Edit journal entry',
+    'workEditTitleLabel': 'Title',
+    'workEditSummaryLabel': 'Summary',
+    'workEditSaved': 'Entry updated.',
+    'workDelete': 'Delete entry',
+    'workDeleteTitle': 'Delete this entry?',
+    'workDeleteBody': 'Permanently delete “{0}”? This cannot be undone.',
+    'workDeleteConfirm': 'Delete',
+    'workDeleted': 'Entry deleted.',
+    'quickLogInvalidMins': 'Enter a whole number of minutes (0 to 1440).',
+    'quickLogEndedNow': 'Ended: Now',
+    'quickLogEndedAt': 'Ended: {0}',
+    'quickLogPickTime': 'Change time',
+    'quickLogUseNow': 'Use now',
+    'quickLogFutureTime': 'End time cannot be in the future.',
+    'quickLogOutOfRetention':
+        'End time is older than your Keep history setting ({0} days).',
   };
 
   /// English plural fallbacks ahead of the next `tools/gen-translations` run.

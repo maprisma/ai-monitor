@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../widgets/group_visuals.dart';
 import '../widgets/topic_group_card.dart';
 import '../widgets/work_card.dart';
+import '../widgets/work_entry_dialogs.dart';
 
 /// History page: span/topic/agent filters, per-day 2-lane timeline bars,
 /// Copy as text (Clipboard API), and Save as Markdown.
@@ -22,6 +23,19 @@ class _HistoryPageState extends State<HistoryPage> {
   late final TextEditingController _search = TextEditingController(
     text: widget.state.historyQuery,
   );
+  final FocusNode _searchFocus = FocusNode();
+  int _lastFocusTick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastFocusTick = widget.state.historySearchFocusTick;
+    if (_lastFocusTick > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocus.requestFocus();
+      });
+    }
+  }
 
   @override
   void didUpdateWidget(covariant HistoryPage oldWidget) {
@@ -32,10 +46,17 @@ class _HistoryPageState extends State<HistoryPage> {
         selection: TextSelection.collapsed(offset: widget.state.historyQuery.length),
       );
     }
+    if (widget.state.historySearchFocusTick != _lastFocusTick) {
+      _lastFocusTick = widget.state.historySearchFocusTick;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocus.requestFocus();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -58,6 +79,7 @@ class _HistoryPageState extends State<HistoryPage> {
               TextField(
                 key: const ValueKey('history-search'),
                 controller: _search,
+                focusNode: _searchFocus,
                 maxLength: fieldCaps['query'],
                 decoration: InputDecoration(
                   isDense: true,
@@ -171,22 +193,27 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                     ),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: days.isEmpty
-                        ? null
-                        : () {
-                            Clipboard.setData(
-                              ClipboardData(text: state.buildHistoryPlainText()),
-                            );
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(i18n.tr('copied')),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          },
-                    icon: const Icon(Icons.copy, size: 16),
-                    label: Text(i18n.tr('copyAsText')),
+                  Tooltip(
+                    message: state.historyTruncated
+                        ? i18n.tr('copyTextShownTip', [state.historyShownCount])
+                        : i18n.tr('copyTextTip'),
+                    child: OutlinedButton.icon(
+                      onPressed: days.isEmpty
+                          ? null
+                          : () {
+                              Clipboard.setData(
+                                ClipboardData(text: state.buildHistoryPlainText()),
+                              );
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(i18n.tr('copied')),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                      icon: const Icon(Icons.copy, size: 16),
+                      label: Text(i18n.tr('copyAsText')),
+                    ),
                   ),
                   Tooltip(
                     message: i18n.tr('saveMarkdownTip'),
@@ -208,6 +235,37 @@ class _HistoryPageState extends State<HistoryPage> {
                     ),
                 ],
               ),
+              if (state.historyTruncated) ...[
+                const SizedBox(height: 10),
+                Card(
+                  key: const ValueKey('history-truncated-banner'),
+                  color: scheme.secondaryContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            i18n.tr('historyTruncatedCount', [
+                              state.historyShownCount,
+                              state.historyTotalCount,
+                            ]),
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               if (state.uncategorisedTopics.isNotEmpty && !state.sortOpen) ...[
                 const SizedBox(height: 10),
                 _UncategorisedBanner(state: state),
@@ -304,6 +362,8 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
           (id, GroupLabel(state: state, id: id)),
       ],
       onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
+      onEdit: () => openEditWorkDialog(context, state, w),
+      onDelete: () => openDeleteWorkDialog(context, state, w),
     );
   }
 

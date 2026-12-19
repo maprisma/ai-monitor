@@ -686,6 +686,7 @@ String _renderExportMarkdown(
   List<Map<String, Object?>> byGroup = const [],
   String Function(String id, String name)? groupLabel,
   List<String> filters = const [],
+  bool includeUsage = true,
 }) {
   String sliceDate(Object? v) {
     final s = v?.toString() ?? '';
@@ -705,21 +706,23 @@ String _renderExportMarkdown(
     'Works: $totalWorks \u00b7 Active time: ${_formatDuration(totalSecs)}',
   ];
 
-  final usageBits = <String>[];
-  final itok = totals['input_tokens'] as int?;
-  final otok = totals['output_tokens'] as int?;
-  if (itok != null || otok != null) {
-    final parts = <String>[];
-    if (itok != null) parts.add('${_formatIntWithCommas(itok)} in');
-    if (otok != null) parts.add('${_formatIntWithCommas(otok)} out');
-    usageBits.add('Tokens: ${parts.join(', ')}');
-  }
-  final cost = totals['cost_usd'] as double?;
-  if (cost != null) {
-    usageBits.add('Cost: ${_formatUsd(cost)}');
-  }
-  if (usageBits.isNotEmpty) {
-    lines.add(usageBits.join(' \u00b7 '));
+  if (includeUsage) {
+    final usageBits = <String>[];
+    final itok = totals['input_tokens'] as int?;
+    final otok = totals['output_tokens'] as int?;
+    if (itok != null || otok != null) {
+      final parts = <String>[];
+      if (itok != null) parts.add('${_formatIntWithCommas(itok)} in');
+      if (otok != null) parts.add('${_formatIntWithCommas(otok)} out');
+      usageBits.add('Tokens: ${parts.join(', ')}');
+    }
+    final cost = totals['cost_usd'] as double?;
+    if (cost != null) {
+      usageBits.add('Cost: ${_formatUsd(cost)}');
+    }
+    if (usageBits.isNotEmpty) {
+      lines.add(usageBits.join(' \u00b7 '));
+    }
   }
 
   if (byGroup.isNotEmpty) {
@@ -851,6 +854,7 @@ String exportReport(
   String? targetDir,
   Map<String, String>? environment,
   int? expectedUid,
+  bool includeUsage = true,
 }) {
   if (fmt is! String || !validExportFormats.contains(fmt)) {
     throw ReportError('fmt must be "markdown" or "csv".');
@@ -940,6 +944,7 @@ String exportReport(
       byGroup: byGroup,
       groupLabel: groupLabel,
       filters: filterBits,
+      includeUsage: includeUsage,
     );
   }
   final todayDay = _isoDate(_localDate(nowTs));

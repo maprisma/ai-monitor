@@ -35,6 +35,7 @@ import 'pages/settings_page.dart';
 import 'pages/stats_page.dart';
 import 'pages/today_page.dart';
 import 'theme.dart';
+import 'widgets/quick_note_dialog.dart';
 import 'window.dart';
 
 /// Root Maprisma AI Monitor desktop application.
@@ -128,7 +129,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     }
   }
 
-  static String _readInstalledAppVersion({String fallback = '0.3.2'}) {
+  static String _readInstalledAppVersion({String fallback = '0.3.5'}) {
     try {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       final file = File('$exeDir/data/flutter_assets/version.json');
@@ -392,9 +393,19 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
   KeyEventResult _handleKey(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (_isTypingInTextField()) return KeyEventResult.ignored;
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      return KeyEventResult.ignored;
+    }
     if (event.logicalKey == LogicalKeyboardKey.backspace) {
       if (widget.state.goBack()) return KeyEventResult.handled;
       return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    if ((keys.isControlPressed || keys.isMetaPressed) &&
+        !keys.isAltPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyK) {
+      widget.state.focusHistorySearch();
+      return KeyEventResult.handled;
     }
     final char = event.character;
     if (char == '?') {
@@ -405,7 +416,15 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
       }
       return KeyEventResult.handled;
     }
-    if (!widget.state.settingsOpen && !widget.state.helpOpen) {
+    if (!keys.isControlPressed &&
+        !keys.isAltPressed &&
+        !keys.isMetaPressed &&
+        !widget.state.settingsOpen &&
+        !widget.state.helpOpen) {
+      if (char == 'n') {
+        unawaited(openQuickNoteDialog(context, widget.state));
+        return KeyEventResult.handled;
+      }
       switch (char) {
         case '1':
           widget.state.setTab(MonitorTab.map);
@@ -514,6 +533,12 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
                           ),
                           const SizedBox(width: 4),
                         ],
+                        IconButton(
+                          key: const ValueKey('shell-quick-note-btn'),
+                          tooltip: '${i18n.tr('quickLogBtn')} (n)',
+                          onPressed: () => openQuickNoteDialog(context, s),
+                          icon: const Icon(Icons.note_add_outlined, size: 18),
+                        ),
                         IconButton(
                           tooltip: i18n.tr('refresh'),
                           onPressed: s.refreshAll,

@@ -565,4 +565,134 @@ print(json.dumps({"work": w, "counts": counts}))
       expect(counts.first['works'], 2);
     });
   });
+
+  group('Journal slice: log endedAt/clamping, editFinishedWork, deleteFinishedWork', () {
+    test('log accepts endedAt, rejects future endedAt, and clamps near-now startedAt duration', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final endIso = DateTime.fromMillisecondsSinceEpoch(
+        (clockNow - 3600) * 1000,
+        isUtc: true,
+      ).toIso8601String();
+      final backdated = store.log(
+        'Backdated note',
+        'Logged for an hour ago.',
+        topic: 'Notes',
+        endedAt: endIso,
+        durationMinutes: 15,
+        client: manualEntryClient,
+      );
+      expect(backdated['ended_at'], endIso.replaceFirst('.000Z', 'Z'));
+      expect(backdated['active_seconds'], 15 * 60);
+      expect(backdated['client'], manualEntryClient);
+
+      final futureIso = DateTime.fromMillisecondsSinceEpoch(
+        (clockNow + 600) * 1000,
+        isUtc: true,
+      ).toIso8601String();
+      expect(
+        () => store.log('Future', 'Nope.', endedAt: futureIso),
+        throwsA(isA<StoreError>()),
+      );
+
+      // Started 2 minutes ago with 5 minute duration -> active_seconds clamped to 120s.
+      final nearNowStart = DateTime.fromMillisecondsSinceEpoch(
+        (clockNow - 120) * 1000,
+        isUtc: true,
+      ).toIso8601String();
+      final clamped = store.log(
+        'Near-now work',
+        'Clamped span.',
+        startedAt: nearNowStart,
+        durationMinutes: 5,
+      );
+      expect(clamped['active_seconds'], 120);
+    });
+
+    test('editFinishedWork validates, sanitizes secrets, rejects stale/open/unknown works', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w = store.log(
+        'Initial title',
+        'Initial summary.',
+        topic: 'Writing',
+        durationMinutes: 10,
+      );
+      final open = store.start('Open task');
+
+      final updated = store.editFinishedWork(
+        w['id'],
+        title: 'Updated title',
+        summary: 'Summary with sk-1234567890abcdefghijklmnop secret.',
+        expectedUpdatedAt: w['updated_at']?.toString(),
+      );
+      expect(updated['title'], 'Updated title');
+      expect(updated['summary'], contains('[REDACTED]'));
+      expect(updated['summary'], isNot(contains('sk-1234567890')));
+
+      expect(
+        () => store.editFinishedWork(w['id'], title: '   ', summary: 'Ok.'),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.editFinishedWork(w['id'], title: 'Ok', summary: '   '),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.editFinishedWork(
+          w['id'],
+          title: 'Stale',
+          summary: 'Stale.',
+          expectedUpdatedAt: '1999-01-01T00:00:00Z',
+        ),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.editFinishedWork(open['id'], title: 'No', summary: 'No.'),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.editFinishedWork('w-20261205-000000-000000', title: 'No', summary: 'No.'),
+        throwsA(isA<StoreError>()),
+      );
+    });
+
+    test('deleteFinishedWork requires confirm, removes only one work, rejects stale/open', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w1 = store.log('Keep me', 'Sibling work.', topic: 'Docs', durationMinutes: 5);
+      final w2 = store.log('Delete me', 'Mistyped entry.', topic: 'Docs', durationMinutes: 5);
+      final open = store.start('Running task');
+
+      expect(
+        () => store.deleteFinishedWork(w2['id'], confirm: false),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.deleteFinishedWork(
+          w2['id'],
+          confirm: true,
+          expectedUpdatedAt: '1999-01-01T00:00:00Z',
+        ),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.deleteFinishedWork(open['id'], confirm: true),
+        throwsA(isA<StoreError>()),
+      );
+
+      final deleted = store.deleteFinishedWork(
+        w2['id'],
+        confirm: true,
+        expectedUpdatedAt: w2['updated_at']?.toString(),
+      );
+      expect(deleted, isTrue);
+      expect(store.get(w2['id']), isNull);
+      expect(store.get(w1['id']), isNotNull);
+      expect(store.deleteFinishedWork(w2['id'], confirm: true), isFalse);
+    });
+  });
 }

@@ -25,6 +25,8 @@ class WorkCard extends StatefulWidget {
     this.groupName,
     this.groupChoices = const [],
     this.onPutIntoGroup,
+    this.onEdit,
+    this.onDelete,
   });
 
   final Map<String, Object?> work;
@@ -43,6 +45,10 @@ class WorkCard extends StatefulWidget {
 
   /// Called with the chosen group id; pins the topic (always, also past tasks).
   final ValueChanged<String>? onPutIntoGroup;
+
+  /// Optional GUI actions for finished entries (not exposed over MCP).
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
   @override
   State<WorkCard> createState() => _WorkCardState();
@@ -95,6 +101,51 @@ class _WorkCardState extends State<WorkCard> {
     };
   }
 
+  String? _formatLocalTimeRange(Object? startRaw, Object? endRaw) {
+    DateTime? parse(Object? raw) {
+      if (raw is! String || raw.trim().isEmpty) return null;
+      return DateTime.tryParse(raw.trim())?.toLocal();
+    }
+
+    final start = parse(startRaw);
+    final end = parse(endRaw);
+    if (start == null && end == null) return null;
+    String p2(int n) => n < 10 ? '0$n' : '$n';
+    String hhmm(DateTime d) => '${p2(d.hour)}:${p2(d.minute)}';
+    String day(DateTime d) => '${d.year}-${p2(d.month)}-${p2(d.day)}';
+    if (start != null && end != null) {
+      if (day(start) == day(end)) return '${hhmm(start)}–${hhmm(end)}';
+      return '${day(start)} ${hhmm(start)} – ${day(end)} ${hhmm(end)}';
+    }
+    return start != null ? hhmm(start) : hhmm(end!);
+  }
+
+  String _formatCompactCount(int n) {
+    if (n < 1000) return '$n';
+    if (n < 1000000) {
+      final k = n / 1000.0;
+      return '${k.toStringAsFixed(n >= 10000 ? 0 : 1)}k';
+    }
+    return '${(n / 1000000.0).toStringAsFixed(1)}M';
+  }
+
+  String? _formatUsageMeta() {
+    if (!widget.developerMode) return null;
+    final inTok = (widget.work['input_tokens'] as num?)?.toInt();
+    final outTok = (widget.work['output_tokens'] as num?)?.toInt();
+    final cost = (widget.work['cost_usd'] as num?)?.toDouble();
+    final parts = <String>[];
+    if (inTok != null || outTok != null) {
+      final inStr = inTok == null ? '—' : _formatCompactCount(inTok);
+      final outStr = outTok == null ? '—' : _formatCompactCount(outTok);
+      parts.add('$inStr in / $outStr out');
+    }
+    if (cost != null && cost.isFinite) {
+      parts.add('\$${cost.toStringAsFixed(cost < 0.01 && cost > 0 ? 4 : 2)}');
+    }
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -114,7 +165,15 @@ class _WorkCardState extends State<WorkCard> {
     final timeLabel = isLive ? formatClock(seconds) : widget.i18n.formatDuration(seconds);
     final agentColor = Color(agentColorValue(agent));
     final badge = _outcomeBadge();
-    final hasDetails = (summary != null && summary.isNotEmpty) || highlights.isNotEmpty;
+    final timeRange = !isLive
+        ? _formatLocalTimeRange(widget.work['started_at'], widget.work['ended_at'])
+        : null;
+    final usageMeta = !isLive ? _formatUsageMeta() : null;
+    final hasDetails =
+        (summary != null && summary.isNotEmpty) ||
+        highlights.isNotEmpty ||
+        timeRange != null ||
+        usageMeta != null;
     final repoName = (widget.work['repo_name'] ?? '').toString().trim();
     final repoBranch = (widget.work['repo_branch'] ?? '').toString().trim();
     final commitRange = formatCommitRange(
@@ -164,6 +223,39 @@ class _WorkCardState extends State<WorkCard> {
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
+                  if (!isLive && (widget.onEdit != null || widget.onDelete != null))
+                    PopupMenuButton<String>(
+                      key: ValueKey('work-menu-${widget.work['id']}'),
+                      padding: EdgeInsets.zero,
+                      iconSize: 16,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      icon: Icon(
+                        Icons.more_vert,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onSelected: (action) {
+                        if (action == 'edit') widget.onEdit?.call();
+                        if (action == 'delete') widget.onDelete?.call();
+                      },
+                      itemBuilder: (context) => [
+                        if (widget.onEdit != null)
+                          PopupMenuItem<String>(
+                            key: ValueKey('work-edit-${widget.work['id']}'),
+                            value: 'edit',
+                            child: Text(widget.i18n.tr('workEdit')),
+                          ),
+                        if (widget.onDelete != null)
+                          PopupMenuItem<String>(
+                            key: ValueKey('work-delete-${widget.work['id']}'),
+                            value: 'delete',
+                            child: Text(
+                              widget.i18n.tr('workDelete'),
+                              style: TextStyle(color: scheme.error),
+                            ),
+                          ),
+                      ],
+                    ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -222,6 +314,20 @@ class _WorkCardState extends State<WorkCard> {
                   maxLines: _expanded ? null : 2,
                   overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
+              if (_expanded && (timeRange != null || usageMeta != null)) ...[
+                const SizedBox(height: 6),
+                Text(
+                  [
+                    ?timeRange,
+                    ?usageMeta,
+                  ].join(' · '),
+                  key: ValueKey('work-expanded-meta-${widget.work['id']}'),
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
               if (_expanded && highlights.isNotEmpty) ...[
