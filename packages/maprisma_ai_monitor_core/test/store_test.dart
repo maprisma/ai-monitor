@@ -45,13 +45,13 @@ void main() {
   });
 
   group('File security, permissions, and migrations', () {
-    test('default location, 0700/0600 modes, WAL, user_version=5', () {
+    test('default location, 0700/0600 modes, WAL, user_version=6', () {
       final store = makeStore();
       addTearDown(store.close);
       expect(store.dataDir, dataDir);
       expect(fileIdentity(dataDir, noFollow: true)!.mode & 0xfff, 0x1c0);
       expect(fileIdentity(store.dbPath, noFollow: true)!.mode & 0xfff, 0x180);
-      expect(store.userVersion, 5);
+      expect(store.userVersion, 6);
       store.start('Check WAL');
       final walInfo = fileIdentity('${store.dbPath}-wal', noFollow: true);
       if (walInfo != null) {
@@ -123,7 +123,7 @@ void main() {
       expect(() => store.active(), throwsA(isA<StoreError>()));
     });
 
-    test('additive migrations v1 -> v2 -> v3 -> v4 -> v5 and forward compatibility with v6', () {
+    test('additive migrations v1 -> v6 and forward compatibility with v99', () {
       // Create a v1 database manually with a legacy raw client name.
       final dir = preparePrivateDir(dataDir);
       final dbPath = prepareDbFiles(dir);
@@ -138,7 +138,7 @@ void main() {
       rawDb.dispose();
 
       final store = makeStore();
-      expect(store.userVersion, 5);
+      expect(store.userVersion, 6);
       final work = store.get('w-1')!;
       expect(work['agent'], 'Claude Code');
       expect(work['billing'], isNull);
@@ -150,9 +150,10 @@ void main() {
       expect(work['cache_read_tokens'], isNull);
       expect(work['cache_write_tokens'], isNull);
       expect(work['reasoning_tokens'], isNull);
+      expect(work['revision'], 0);
       store.close();
 
-      // Upgrade user_version to 6 (simulating a newer future version) and verify open as-is.
+      // Upgrade user_version to 99 (simulating a newer future version) and verify open as-is.
       final futureDb = sqlite3.open(dbPath);
       expect(
         futureDb.select(
@@ -161,26 +162,99 @@ void main() {
         isNotEmpty,
       );
       futureDb.execute('ALTER TABLE works ADD COLUMN future_col TEXT');
-      futureDb.execute('PRAGMA user_version = 6');
+      futureDb.execute('PRAGMA user_version = 99');
       futureDb.dispose();
 
       final reopened = makeStore();
       addTearDown(reopened.close);
-      expect(reopened.userVersion, 6);
+      expect(reopened.userVersion, 99);
       expect(reopened.get('w-1')!['title'], 'Legacy task');
+    });
+
+    test('explicit targetSchemaVersion=2 does not add revision column or trigger', () {
+      final store = makeStore(targetSchemaVersion: 2);
+      addTearDown(store.close);
+      expect(store.userVersion, 2);
+      final check = sqlite3.open(store.dbPath);
+      try {
+        final cols = check
+            .select('PRAGMA table_info(works)')
+            .map((r) => r['name']?.toString())
+            .toSet();
+        expect(cols.contains('revision'), isFalse);
+        final trigs = check.select(
+          "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='works_bump_revision'",
+        );
+        expect(trigs, isEmpty);
+      } finally {
+        check.dispose();
+      }
+    });
+
+    test('v5 database upgrades to v6 adding revision and trigger; future DB without revision stays untouched', () {
+      final dir = preparePrivateDir(dataDir);
+      final dbPath = prepareDbFiles(dir);
+      final raw = sqlite3.open(dbPath);
+      for (var step = 1; step <= 5; step++) {
+        defaultMigrations[step]!(raw);
+      }
+      raw.execute('PRAGMA user_version = 5');
+      raw.dispose();
+
+      final upgraded = makeStore();
+      expect(upgraded.userVersion, 6);
+      upgraded.close();
+      final verify = sqlite3.open(dbPath);
+      try {
+        final cols = verify
+            .select('PRAGMA table_info(works)')
+            .map((r) => r['name']?.toString())
+            .toSet();
+        expect(cols.contains('revision'), isTrue);
+        final trigs = verify.select(
+          "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='works_bump_revision'",
+        );
+        expect(trigs, isNotEmpty);
+      } finally {
+        verify.dispose();
+      }
+
+      // Future v99 DB lacking revision must NOT be mutated on open.
+      final futDir = preparePrivateDir(p.join(tempHome.path, 'future-store'));
+      final futDbPath = prepareDbFiles(futDir);
+      final futRaw = sqlite3.open(futDbPath);
+      for (var step = 1; step <= 5; step++) {
+        defaultMigrations[step]!(futRaw);
+      }
+      futRaw.execute('PRAGMA user_version = 99');
+      futRaw.dispose();
+
+      final futStore = makeStore(dir: futDir);
+      expect(futStore.userVersion, 99);
+      futStore.close();
+      final futVerify = sqlite3.open(futDbPath);
+      try {
+        final cols = futVerify
+            .select('PRAGMA table_info(works)')
+            .map((r) => r['name']?.toString())
+            .toSet();
+        expect(cols.contains('revision'), isFalse);
+      } finally {
+        futVerify.dispose();
+      }
     });
 
     test('custom migration hook runs additive steps in order', () {
       final ran = <int>[];
       final custom = Map<int, SchemaMigration>.from(defaultMigrations);
-      custom[6] = (db) {
-        ran.add(6);
+      custom[7] = (db) {
+        ran.add(7);
         db.execute('ALTER TABLE works ADD COLUMN extra_test TEXT');
       };
-      final store = makeStore(migrations: custom, targetSchemaVersion: 6);
+      final store = makeStore(migrations: custom, targetSchemaVersion: 7);
       addTearDown(store.close);
-      expect(ran, [6]);
-      expect(store.userVersion, 6);
+      expect(ran, [7]);
+      expect(store.userVersion, 7);
     });
   });
 
@@ -817,6 +891,256 @@ print(json.dumps({"work": w, "counts": counts}))
       };
       expect(seen.length, 105);
       expect(seen, inserted);
+    });
+
+    test('canonical client opt-out blocks tokens/cost even with custom display label', () {
+      writeTokenCollection('pi', enabled: false, environment: env);
+      writeTokenCollection('claude', enabled: false, environment: env);
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final wLog = store.log(
+        'Custom label',
+        'Should drop tokens.',
+        agent: 'Research assistant',
+        client: 'pi-coding-agent/1.2.3-claude',
+        inputTokens: 500,
+        outputTokens: 200,
+        cacheReadTokens: 100,
+        costUsd: 0.05,
+      );
+      expect(wLog['input_tokens'], isNull);
+      expect(wLog['cache_read_tokens'], isNull);
+      expect(wLog['cost_usd'], isNull);
+
+      final wOpen = store.start(
+        'Open custom',
+        agent: 'Research assistant',
+        client: 'claude-code',
+      );
+      final wUpd = store.update(
+        workId: wOpen['id'] as String,
+        inputTokens: 400,
+        outputTokens: 100,
+        costUsd: 0.04,
+      );
+      expect(wUpd['input_tokens'], isNull);
+      final wFin = store.finish(
+        workId: wOpen['id'] as String,
+        summary: 'Done.',
+        inputTokens: 400,
+        outputTokens: 100,
+        costUsd: 0.04,
+      );
+      expect(wFin['input_tokens'], isNull);
+      expect(wFin['cost_usd'], isNull);
+
+      final imported = store.recordExternalUsage(
+        agent: 'Research assistant',
+        client: 'pi-coding-agent/1.2.3-claude',
+        title: 'Imported Pi',
+        inputTokens: 900,
+        outputTokens: 100,
+        costUsd: 0.09,
+      );
+      expect(imported['skipped'], isTrue);
+      expect(imported['matched'], isFalse);
+    });
+
+    test('usage attachment checks stored work client even when incoming agent is enabled', () {
+      writeTokenCollection('claude', enabled: false, environment: env);
+      writeTokenCollection('pi', enabled: true, environment: env);
+      final store = makeStore();
+      addTearDown(store.close);
+
+      // Work created by opted-out Claude client, labeled "Pi".
+      final w = store.log(
+        'Claude work labeled Pi',
+        'Must not receive tokens via later Pi attach.',
+        agent: 'Pi',
+        client: 'claude-code',
+        durationMinutes: 10,
+      );
+      expect(w['input_tokens'], isNull);
+
+      final attached = store.attachUsageByWindow(
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 1200,
+        outputTokens: 300,
+        costUsd: 0.12,
+      );
+      expect(attached, isNull);
+      expect(store.get(w['id'] as String)!['input_tokens'], isNull);
+
+      final sessAttached = store.attachSessionUsage(
+        sessionKey: 'sess_pi_claude_guard_1',
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 1500,
+        outputTokens: 400,
+        costUsd: 0.15,
+      );
+      expect(sessAttached, isNull);
+      expect(store.get(w['id'] as String)!['input_tokens'], isNull);
+
+      // Existing session link pointing at a now-opted-out client row is also blocked.
+      writeTokenCollection('claude', enabled: true, environment: env);
+      final linked = store.attachSessionUsage(
+        sessionKey: 'sess_pi_claude_guard_2',
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 500,
+        outputTokens: 100,
+        costUsd: 0.05,
+      );
+      expect(linked, isNotNull);
+      expect(linked!['input_tokens'], 500);
+
+      writeTokenCollection('claude', enabled: false, environment: env);
+      final blockedUpdate = store.attachSessionUsage(
+        sessionKey: 'sess_pi_claude_guard_2',
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 9999,
+        outputTokens: 999,
+        costUsd: 0.99,
+      );
+      expect(blockedUpdate, isNull);
+      expect(store.get(w['id'] as String)!['input_tokens'], 500);
+    });
+
+    test('same-second edit/delete increments revision and trigger catches external updates', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w = store.log('Initial', 'Summary.', durationMinutes: 5);
+      expect(w['revision'], 0);
+      final id = w['id'] as String;
+
+      final edited = store.editFinishedWork(
+        id,
+        title: 'Rev 1',
+        summary: 'Updated.',
+        expectedRevision: 0,
+      );
+      expect(edited['revision'], 1);
+      expect(edited['updated_at'], w['updated_at']);
+
+      // Stale revision rejected even within the same second.
+      expect(
+        () => store.editFinishedWork(id, title: 'Stale', summary: 'Bad.', expectedRevision: 0),
+        throwsA(isA<StoreError>()),
+      );
+      expect(
+        () => store.deleteFinishedWork(id, confirm: true, expectedRevision: 0),
+        throwsA(isA<StoreError>()),
+      );
+
+      // External shared-DB writer updates title without touching revision.
+      final ext = sqlite3.open(store.dbPath);
+      try {
+        ext.execute('UPDATE works SET title = ? WHERE id = ?', ['External edit', id]);
+      } finally {
+        ext.dispose();
+      }
+      final afterExt = store.get(id)!;
+      expect(afterExt['revision'], 2);
+      expect(
+        () => store.editFinishedWork(id, title: 'Stale 2', summary: 'Bad.', expectedRevision: 1),
+        throwsA(isA<StoreError>()),
+      );
+      expect(store.deleteFinishedWork(id, confirm: true, expectedRevision: 2), isTrue);
+      expect(store.get(id), isNull);
+    });
+
+    test('deleteFinishedWork reports honest WAL truncation status quickly when reader is busy', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w1 = store.log('Sensitive note', 'Temporary content.', durationMinutes: 5);
+      final reader = sqlite3.open(store.dbPath);
+      try {
+        reader.execute('BEGIN');
+        reader.select('SELECT COUNT(*) FROM works');
+        final sw = Stopwatch()..start();
+        expect(store.deleteFinishedWork(w1['id'] as String, confirm: true), isTrue);
+        sw.stop();
+        expect(store.lastWalTruncated, isFalse);
+        expect(sw.elapsedMilliseconds, lessThan(1000));
+      } finally {
+        try {
+          reader.execute('ROLLBACK');
+        } on Object {
+          // ignore
+        }
+        reader.dispose();
+      }
+
+      final w2 = store.log('Second note', 'Unblocked cleanup.', durationMinutes: 5);
+      expect(store.deleteFinishedWork(w2['id'] as String, confirm: true), isTrue);
+      expect(store.lastWalTruncated, isTrue);
+    });
+
+    test('usage import bumps revision and rejects stale delete; MCP tokens link cleanly', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      final w = store.log(
+        'Pre-import task',
+        'Finished without tokens.',
+        agent: 'Pi',
+        durationMinutes: 10,
+      );
+      final id = w['id'] as String;
+      final preRev = w['revision'] as int;
+
+      final attached = store.attachSessionUsage(
+        sessionKey: 'sess_rev_bump_test_1',
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 1000,
+        outputTokens: 200,
+        costUsd: 0.05,
+      );
+      expect(attached, isNotNull);
+      expect(attached!['revision'], greaterThan(preRev));
+      expect(
+        () => store.deleteFinishedWork(id, confirm: true, expectedRevision: preRev),
+        throwsA(isA<StoreError>()),
+      );
+
+      // MCP-logged task reporting exact provider input/output counts adopts session link cleanly.
+      final mcpWork = store.log(
+        'MCP task with cache',
+        'Reported tokens.',
+        agent: 'Pi',
+        durationMinutes: 10,
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 800,
+        costUsd: 0.05,
+      );
+      final linkCheck = store.attachSessionUsage(
+        sessionKey: 'sess_mcp_link_ok_1',
+        agent: 'Pi',
+        startSec: clockNow - 600,
+        endSec: clockNow,
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 800,
+        costUsd: 0.05,
+      );
+      // Already matched cleanly without duplicating tokens onto mcpWork.
+      expect(linkCheck, isNull);
+      final after = store.get(mcpWork['id'] as String)!;
+      expect(after['input_tokens'], 1000);
+      expect(after['cache_read_tokens'], 800);
     });
   });
 }

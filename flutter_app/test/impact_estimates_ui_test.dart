@@ -103,13 +103,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.impactEstimatesOn, isTrue);
 
-    // Stats card appears with coverage and separated water rows.
+    // Stats card appears with coverage, separated water rows, and cache overlap caveat.
     state.setTab(MonitorTab.stats);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('stats-impact-card')), findsOneWidget);
     expect(find.text('Estimated from 1 of 2 tasks with reported tokens'), findsOneWidget);
     expect(find.text('Direct water (cooling)'), findsOneWidget);
     expect(find.text('Indirect water (power)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stats-impact-cache-caveat')), findsOneWidget);
 
     // Open Sources & formula dialog -> verify static prompt button & open Import.
     await tester.tap(find.byKey(const ValueKey('stats-impact-sources-btn')));
@@ -161,5 +162,43 @@ void main() {
     state.setExperienceMode('everyday');
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('stats-impact-card')), findsNothing);
+  });
+
+  testWidgets('Cache overlap caveat is hidden when no cache tokens are reported', (tester) async {
+    final store = openStore(dataDir: dataDir, environment: env);
+    store.log(
+      'Plain task',
+      'Only input/output tokens.',
+      topic: 'Code',
+      agent: 'Pi',
+      durationMinutes: 10,
+      inputTokens: 1000,
+      outputTokens: 500,
+    );
+    store.close();
+    writeUiMode('developer', environment: env);
+    writeImpactEstimatesEnabled(true, environment: env);
+
+    final state = makeState();
+    addTearDown(state.dispose);
+    state.setTab(MonitorTab.stats);
+
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      AiMonitorApp(
+        state: state,
+        followWindowStyle: false,
+        followDesktopLook: false,
+        enableWindowKeepers: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('stats-impact-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stats-impact-cache-caveat')), findsNothing);
   });
 }

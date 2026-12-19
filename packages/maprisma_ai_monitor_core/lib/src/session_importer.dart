@@ -82,8 +82,8 @@ SessionImportResult importLocalSessionUsage(
   }
 
   final sources = <({String agent, String root})>[
-    (agent: 'Pi', root: '$home/.pi/agent/sessions'),
-    (agent: 'Claude Code', root: '$home/.claude/projects'),
+    (agent: 'Pi', root: p.join(home, '.pi', 'agent', 'sessions')),
+    (agent: 'Claude Code', root: p.join(home, '.claude', 'projects')),
   ];
 
   var scanned = 0;
@@ -106,7 +106,7 @@ SessionImportResult importLocalSessionUsage(
       }
       final mtimeMs = stat.modified.millisecondsSinceEpoch;
       final size = stat.size;
-      final relPath = p.relative(file.path, from: src.root);
+      final relPath = p.relative(file.path, from: src.root).replaceAll('\\', '/');
       final sessionKey = sha256.convert(utf8.encode('$agentSlug|$relPath')).toString();
       final meta = store.sessionLinkMeta(sessionKey);
       if (meta != null && meta.mtimeMs == mtimeMs && meta.size == size) {

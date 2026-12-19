@@ -230,8 +230,84 @@ void main() {
         throwsA(isA<ImpactFactorError>()),
       );
       expect(readImpactFactors(configDir: cfgDir).table.version, '2026.12-b');
+      final leftTmp = Directory(cfgDir)
+          .listSync()
+          .where((e) => e.path.endsWith('.tmp'))
+          .toList();
+      expect(leftTmp, isEmpty);
+
+      // Failure during backup publication restores prior active table (b) and keeps prev (a).
+      expect(
+        () => applyImpactFactors(
+          c,
+          configDir: cfgDir,
+          beforePrevPublishForTest: () => throw const FileSystemException('rename failed'),
+        ),
+        throwsA(isA<ImpactFactorError>()),
+      );
+      expect(readImpactFactors(configDir: cfgDir).table.version, '2026.12-b');
+      final leftTmpAfterPubFail = Directory(cfgDir)
+          .listSync()
+          .where((e) => e.path.endsWith('.tmp'))
+          .toList();
+      expect(leftTmpAfterPubFail, isEmpty);
+
       final rolledBack = rollbackImpactFactors(configDir: cfgDir);
       expect(rolledBack.version, '2026.12-default');
+    });
+
+    test('failed backup publish preserves raw bytes even when active file is corrupt', () {
+      Directory(cfgDir).createSync(recursive: true);
+      final activePath = p.join(cfgDir, impactFactorsFileName);
+      final corruptBytes = <int>[0xff, 0xfe, 0x80, 0x81, 0x00];
+      File(activePath).writeAsBytesSync(corruptBytes);
+      chmodPath(activePath, 0x180);
+
+      final nextJson = defaultImpactFactorTable().toJson()
+        ..['version'] = '2026.12-replace-corrupt';
+      final next = parseImpactFactorJson(jsonEncode(nextJson));
+      expect(
+        () => applyImpactFactors(
+          next,
+          configDir: cfgDir,
+          beforePrevPublishForTest: () => throw const FileSystemException('rename failed'),
+        ),
+        throwsA(isA<ImpactFactorError>()),
+      );
+      expect(File(activePath).readAsBytesSync(), corruptBytes);
+      final leftTmp = Directory(cfgDir)
+          .listSync()
+          .where((e) => e.path.endsWith('.tmp'))
+          .toList();
+      expect(leftTmp, isEmpty);
+    });
+
+    test('cacheOverlapUncertain is true when cache read or cache write tokens are reported', () {
+      final f = defaultImpactFactorTable();
+      final none = estimateImpact({
+        'works': 1,
+        'works_with_tokens': 1,
+        'input_tokens': 1000,
+        'output_tokens': 500,
+      }, f);
+      expect(none.cacheOverlapUncertain, isFalse);
+
+      final withRead = estimateImpact({
+        'works': 1,
+        'works_with_tokens': 1,
+        'input_tokens': 1000,
+        'cache_read_tokens': 200,
+      }, f);
+      expect(withRead.cacheOverlapUncertain, isTrue);
+
+      final withWrite = estimateImpact({
+        'works': 1,
+        'works_with_tokens': 1,
+        'input_tokens': 1000,
+        'cache_write_tokens': 50,
+      }, f);
+      expect(withWrite.cacheOverlapUncertain, isTrue);
+      expect(withWrite.cacheWriteTokens, 50);
     });
   });
 }

@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
@@ -146,6 +147,7 @@ class ImpactEstimate {
     required this.totalWorks,
     required this.activeTokens,
     required this.cacheReadTokens,
+    this.cacheWriteTokens = 0,
     required this.reasoningTokens,
     required this.energyWh,
     required this.directWaterMl,
@@ -158,6 +160,7 @@ class ImpactEstimate {
   final int totalWorks;
   final int activeTokens;
   final int cacheReadTokens;
+  final int cacheWriteTokens;
   final int reasoningTokens;
   final ImpactRange energyWh;
   final ImpactRange directWaterMl;
@@ -166,6 +169,8 @@ class ImpactEstimate {
   final String factorUpdatedAt;
 
   bool get hasEstimate => coveredWorks > 0 && activeTokens > 0;
+
+  bool get cacheOverlapUncertain => cacheReadTokens > 0 || cacheWriteTokens > 0;
 }
 
 /// 100% static research prompt for users to paste into an external AI assistant.
@@ -740,6 +745,7 @@ ImpactFactorTable applyImpactFactors(
   Map<String, String>? environment,
   int? expectedUid,
   void Function()? beforeActiveWriteForTest,
+  void Function()? beforePrevPublishForTest,
 }) {
   final uid = expectedUid ?? fileOwnerUid;
   final dir = _ensureSafeConfigDir(
@@ -760,14 +766,59 @@ ImpactFactorTable applyImpactFactors(
 
       final prevPath = p.join(dir, impactFactorsPrevFileName);
       final activePath = p.join(dir, impactFactorsFileName);
+      final hadActiveFile = File(activePath).existsSync();
+      final rand = Random.secure().nextInt(0x7fffffff).toRadixString(16);
+      final prevTemp = p.join(dir, '.$impactFactorsPrevFileName.$pid.$rand.tmp');
+      final origTemp = p.join(dir, '.$impactFactorsFileName.orig.$pid.$rand.tmp');
+      var activeReplaced = false;
       try {
+        // Preserve raw bytes of activePath separately so even a corrupt active
+        // file is restored byte-for-byte if backup publication fails.
+        if (hadActiveFile) {
+          final rawOrig = readRegularBytes(
+            activePath,
+            maxBytes: impactFactorsMaxBytes,
+            follow: false,
+            requireOwner: uid == fileOwnerUid,
+          );
+          if (rawOrig == null) {
+            throw ImpactFactorError('Could not read existing $activePath safely.');
+          }
+          atomicPrivateWriteBytes(origTemp, rawOrig, privateFolder: true);
+        }
+        // Write and fsync the parsed backup before replacing activePath.
+        atomicPrivateWrite(prevTemp, current.toPrettyJson(), privateFolder: true);
         beforeActiveWriteForTest?.call();
         atomicPrivateWrite(activePath, next.toPrettyJson(), privateFolder: true);
-        atomicPrivateWrite(prevPath, current.toPrettyJson(), privateFolder: true);
+        activeReplaced = true;
+        beforePrevPublishForTest?.call();
+        File(prevTemp).renameSync(prevPath);
       } on FileSystemException catch (e) {
+        if (activeReplaced) {
+          try {
+            if (hadActiveFile && File(origTemp).existsSync()) {
+              File(origTemp).renameSync(activePath);
+            } else if (!hadActiveFile && File(activePath).existsSync()) {
+              File(activePath).deleteSync();
+            }
+          } on FileSystemException {
+            // Best-effort rollback of activePath.
+          }
+        }
         throw ImpactFactorError(
           'Could not save factor table: ${e.osError?.message ?? e.message}',
         );
+      } finally {
+        for (final tmpPath in [prevTemp, origTemp]) {
+          final leftover = File(tmpPath);
+          if (leftover.existsSync()) {
+            try {
+              leftover.deleteSync();
+            } on FileSystemException {
+              // Already renamed or cleaned up.
+            }
+          }
+        }
       }
       return next;
     });
@@ -906,6 +957,7 @@ ImpactEstimate estimateImpact(
     totalWorks: totalWorks,
     activeTokens: activeTokens,
     cacheReadTokens: cacheReadTok,
+    cacheWriteTokens: cacheWriteTok,
     reasoningTokens: reasoningTok,
     energyWh: scale(factors.energyWhPer1k),
     directWaterMl: scale(factors.directWaterMlPer1k),

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
@@ -771,6 +773,30 @@ void main() {
       expect(replay['matched'], isTrue);
       expect(replay['created'], isFalse);
       expect(store.countWorks(days: 7), 1);
+    });
+
+    test('importLocalSessionUsage joins paths cleanly and normalizes backslash session keys', () {
+      final home = createPrivateTempDirectory(prefix: 'aim-win-sess-');
+      addTearDown(() {
+        if (home.existsSync()) home.deleteSync(recursive: true);
+      });
+      final rel = r'proj\sub\session.jsonl';
+      final normalized = rel.replaceAll('\\', '/');
+      final sessionDir = Directory(p.join(home.path, '.pi', 'agent', 'sessions', 'proj', 'sub'))
+        ..createSync(recursive: true);
+      final file = File(p.join(sessionDir.path, 'session.jsonl'));
+      final ts = DateTime.now().toUtc().toIso8601String();
+      file.writeAsStringSync(
+        '{"timestamp":"$ts","type":"message","message":{"role":"assistant","usage":{"input":120,"output":40}}}\n',
+      );
+      expect(normalized, 'proj/sub/session.jsonl');
+      final store = openStore(dataDir: p.join(home.path, 'store'), environment: {'HOME': home.path});
+      addTearDown(store.close);
+      store.log('Win path test', 'Done.', agent: 'Pi', durationMinutes: 5);
+      final res = importLocalSessionUsage(store, homeDir: home.path, environment: {'HOME': home.path});
+      expect(res.scannedFiles, 1);
+      expect(res.sessionsWithUsage, 1);
+      expect(res.updatedWorks, 1);
     });
   });
 }

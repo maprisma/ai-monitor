@@ -11,6 +11,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:maprisma_core_kit/files.dart';
@@ -25,7 +26,7 @@ import 'sanitize.dart';
 import 'topic_groups.dart';
 import 'topics.dart';
 
-const int schemaVersion = 5;
+const int schemaVersion = 6;
 const int minReadOnlySchemaVersion = 3;
 const int busyTimeoutMs = 5000;
 const int notesPerWork = 50;
@@ -94,6 +95,7 @@ const List<String> _publicColumns = <String>[
   'git_base_sha',
   'git_head_sha',
   'github_url',
+  'revision',
 ];
 
 final RegExp _workIdRe = RegExp(r'^[A-Za-z0-9._:\-]{1,64}$');
@@ -147,6 +149,7 @@ final Map<int, SchemaMigration> defaultMigrations =
       3: _migrateTo3,
       4: _migrateTo4,
       5: _migrateTo5,
+      6: _migrateTo6,
     });
 
 void _migrateTo1(Database db) {
@@ -264,6 +267,27 @@ void _migrateTo5(Database db) {
     )
   ''');
   db.execute('CREATE INDEX IF NOT EXISTS session_links_work ON session_links(work_id)');
+}
+
+void _migrateTo6(Database db) {
+  final cols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .toSet();
+  if (!cols.contains('revision')) {
+    db.execute('ALTER TABLE works ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
+  }
+  db.execute('DROP TRIGGER IF EXISTS works_bump_revision');
+  db.execute('''
+    CREATE TRIGGER works_bump_revision
+    AFTER UPDATE OF title, summary, topic, status, outcome, updated_at,
+      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+      reasoning_tokens, cost_usd ON works
+    WHEN NEW.revision = OLD.revision
+    BEGIN
+      UPDATE works SET revision = COALESCE(OLD.revision, 0) + 1 WHERE id = NEW.id;
+    END
+  ''');
 }
 
 void _normalizeAgents(Database db) {
@@ -605,6 +629,7 @@ class Store {
     for (final col in _publicColumns) {
       out[col] = _worksColumns.contains(col) ? row[col] : null;
     }
+    if (out['revision'] == null) out['revision'] = 0;
     out['highlights'] = _loadStringList(row['highlights_json']);
     out['tags'] = _loadStringList(row['tags_json']);
     out['active_seconds'] = _liveSeconds(row, now);
@@ -954,7 +979,10 @@ class Store {
         _deleteWorks(conn, [id]);
         throw TopicMuted();
       }
-      final collectTokens = isTokenCollectionEnabled(row['agent'] ?? row['client']);
+      final collectTokens = isTokenCollectionEnabled(
+        row['agent'],
+        client: row['client'],
+      );
       final activeSeconds = _liveSeconds(row, now);
       final sets = <String, Object?>{
         'updated_at': ts,
@@ -1085,7 +1113,10 @@ class Store {
         _deleteWorks(conn, [id]);
         throw TopicMuted();
       }
-      final collectTokens = isTokenCollectionEnabled(row['agent'] ?? row['client']);
+      final collectTokens = isTokenCollectionEnabled(
+        row['agent'],
+        client: row['client'],
+      );
       final sets = <String, Object?>{
         'summary': cleanSummary,
         'status': 'done',
@@ -1274,7 +1305,8 @@ class Store {
       expectedUid: _expectedUid,
     );
     final collectTokens = isTokenCollectionEnabled(
-      cleanAgent ?? (cleanClient.isEmpty ? null : cleanClient),
+      cleanAgent,
+      client: cleanClient.isEmpty ? null : cleanClient,
     );
 
     late final Row inserted;
@@ -1324,13 +1356,26 @@ class Store {
     return _workMap(inserted, now);
   });
 
-  /// Whether token and cost collection is currently enabled for [agent].
-  bool isTokenCollectionEnabled(Object? agent) => tokenCollectionForAgent(
-    agent,
-    configPath: _configPath,
-    environment: _environment,
-    expectedUid: _expectedUid,
-  );
+  /// Whether token and cost collection is currently enabled for [agent] / [client].
+  bool isTokenCollectionEnabled(Object? agent, {Object? client}) {
+    final cfg = readConfig(
+      configPath: _configPath,
+      environment: _environment,
+      expectedUid: _expectedUid,
+    );
+    if (cfg == null) return false;
+    if (client != null &&
+        client.toString().trim().isNotEmpty &&
+        !tokenCollectionForAgent(client, config: cfg, readDisk: false, isClient: true)) {
+      return false;
+    }
+    if (agent != null &&
+        agent.toString().trim().isNotEmpty &&
+        !tokenCollectionForAgent(agent, config: cfg, readDisk: false, isClient: false)) {
+      return false;
+    }
+    return true;
+  }
 
   static bool _sameCanonicalAgent(Object? target, Object? candidate) {
     final targetKey = agentKey(target) ?? normalizeAgentSlug(target);
@@ -1474,6 +1519,9 @@ class Store {
         final workId = link['work_id'] as String;
         final workRow = _row(conn, workId);
         if (workRow != null) {
+          if (!isTokenCollectionEnabled(workRow['agent'], client: workRow['client'])) {
+            return;
+          }
           final sameUsage =
               link['input_tokens'] == inTok &&
               link['output_tokens'] == outTok &&
@@ -1526,7 +1574,9 @@ class Store {
         [manualEntryClient, hiIso, loIso],
       );
       final candidates = windowRows
-          .where((row) => _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']))
+          .where((row) =>
+              _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']) &&
+              isTokenCollectionEnabled(row['agent'], client: row['client']))
           .toList();
       if (candidates.isEmpty) return;
 
@@ -1693,7 +1743,9 @@ class Store {
       [hiIso, loIso],
     );
     final candidates = windowRows
-        .where((row) => _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']))
+        .where((row) =>
+            _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']) &&
+            isTokenCollectionEnabled(row['agent'], client: row['client']))
         .toList();
     if (candidates.isEmpty) return (matched: false, work: null);
 
@@ -1847,7 +1899,7 @@ class Store {
     String? outcome,
     bool createIfMissing = true,
   }) {
-    if (!isTokenCollectionEnabled(agent)) {
+    if (!isTokenCollectionEnabled(agent, client: client)) {
       return <String, Object?>{
         'matched': false,
         'created': false,
@@ -1937,6 +1989,7 @@ class Store {
     required Object? title,
     required Object? summary,
     String? expectedUpdatedAt,
+    int? expectedRevision,
   }) => _guard((db) {
     if (workId is! String || !_workIdRe.hasMatch(workId)) {
       throw StoreError('Unknown work id.');
@@ -1974,12 +2027,27 @@ class Store {
           'This task was changed elsewhere. Refresh and try again.',
         );
       }
+      if (expectedRevision != null &&
+          _worksColumns.contains('revision') &&
+          ((row['revision'] as num?)?.toInt() ?? 0) != expectedRevision) {
+        throw StoreError(
+          'This task was changed elsewhere. Refresh and try again.',
+        );
+      }
       now = _now();
       final ts = _isoUtc(now);
-      conn.execute(
-        'UPDATE works SET title = ?, summary = ?, updated_at = ? WHERE id = ?',
-        [cleanTitle, cleanSummary, ts, workId],
-      );
+      if (_worksColumns.contains('revision')) {
+        conn.execute(
+          'UPDATE works SET title = ?, summary = ?, updated_at = ?, '
+          'revision = COALESCE(revision, 0) + 1 WHERE id = ?',
+          [cleanTitle, cleanSummary, ts, workId],
+        );
+      } else {
+        conn.execute(
+          'UPDATE works SET title = ?, summary = ?, updated_at = ? WHERE id = ?',
+          [cleanTitle, cleanSummary, ts, workId],
+        );
+      }
       updated = _row(conn, workId)!;
     });
     _fixWalModes();
@@ -1995,6 +2063,7 @@ class Store {
     Object? workId, {
     bool confirm = false,
     String? expectedUpdatedAt,
+    int? expectedRevision,
   }) => _guard((db) {
     if (!confirm) {
       throw StoreError('Deleting a task needs confirm=true.');
@@ -2017,13 +2086,20 @@ class Store {
             'This task was changed elsewhere. Refresh and try again.',
           );
         }
+        if (expectedRevision != null &&
+            _worksColumns.contains('revision') &&
+            ((row['revision'] as num?)?.toInt() ?? 0) != expectedRevision) {
+          throw StoreError(
+            'This task was changed elsewhere. Refresh and try again.',
+          );
+        }
         return _deleteWorks(conn, [workId]);
       });
     } finally {
       db.execute('PRAGMA secure_delete = OFF');
     }
     if (deleted > 0) {
-      lastWalTruncated = _checkpointTruncate(db);
+      lastWalTruncated = _checkpointTruncate(db, timeoutMs: 250);
     }
     return deleted > 0;
   });
@@ -2982,14 +3058,36 @@ class Store {
   /// True when the last [clearAll], [deleteTopic], or [prune] truncated the WAL cleanly.
   bool lastWalTruncated = true;
 
-  bool _checkpointTruncate(Database db) {
+  bool _checkpointTruncate(Database db, {int timeoutMs = busyTimeoutMs}) {
+    if (timeoutMs >= busyTimeoutMs) {
+      try {
+        final rows = db.select('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (rows.isEmpty) return true;
+        final busy = (rows.first.columnAt(0) as int?) ?? 1;
+        return busy == 0;
+      } on SqliteException {
+        return false;
+      }
+    }
+    final sw = Stopwatch()..start();
     try {
-      final rows = db.select('PRAGMA wal_checkpoint(TRUNCATE)');
-      if (rows.isEmpty) return true;
-      final busy = (rows.first.columnAt(0) as int?) ?? 1;
-      return busy == 0;
+      db.execute('PRAGMA busy_timeout = 50');
+      while (true) {
+        final rows = db.select('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (rows.isEmpty) return true;
+        final busy = (rows.first.columnAt(0) as int?) ?? 1;
+        if (busy == 0) return true;
+        if (sw.elapsedMilliseconds >= timeoutMs) return false;
+        sleep(const Duration(milliseconds: 10));
+      }
     } on SqliteException {
       return false;
+    } finally {
+      try {
+        db.execute('PRAGMA busy_timeout = $busyTimeoutMs');
+      } on Object {
+        // Ignore if connection is shutting down.
+      }
     }
   }
 

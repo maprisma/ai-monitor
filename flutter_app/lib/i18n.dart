@@ -184,6 +184,8 @@ class AiMonitorI18n {
     'workDeleteBody': 'Permanently delete “{0}”? This cannot be undone.',
     'workDeleteConfirm': 'Delete',
     'workDeleted': 'Entry deleted.',
+    'workDeletedWalPending':
+        'Entry deleted; WAL truncation did not complete, so deleted data may remain in the WAL until it is truncated or removed.',
     'quickLogInvalidMins': 'Enter a whole number of minutes (0 to 1440).',
     'quickLogEndedNow': 'Ended: Now',
     'quickLogEndedAt': 'Ended: {0}',
@@ -247,6 +249,8 @@ class AiMonitorI18n {
     'impactIndirectWaterLabel': 'Indirect water (power)',
     'impactDisclaimer':
         'Factor table {0} · Excludes tasks without reported tokens; billing labels do not verify where a model ran.',
+    'impactCacheCaveat':
+        'Note: cache-read and cache-write tokens are shown as reported; if a provider already includes them in input tokens, estimates may double-count.',
     'impactDialogTitle': 'Energy & water factors',
     'impactFormulaTitle': 'Formula',
     'impactFormulaBody':

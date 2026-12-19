@@ -235,4 +235,39 @@ void main() {
     );
     expect(File(cfgPath).readAsStringSync(), '{corrupt');
   });
+
+  test('tokenCollectionForAgent handles slash labels and versioned client suffixes', () {
+    final cfgPath = defaultConfigPath(environment: env);
+    Directory(p.dirname(cfgPath)).createSync(recursive: true);
+    File(cfgPath).writeAsStringSync(
+      jsonEncode({
+        'token_collection': {
+          'research-assistant': false,
+          'pi': true,
+          'claude': false,
+        },
+      }),
+    );
+    // Display labels preserve slashes as slugs.
+    expect(tokenCollectionForAgent('Research/Assistant', environment: env), isFalse);
+    expect(tokenCollectionForAgent('Research Assistant', environment: env), isFalse);
+    // Versioned MCP clients strip /<version> and NEVER inspect the version suffix,
+    // while non-version slash-containing client names keep the full string.
+    expect(tokenCollectionForAgent('research-assistant/1.2.3', isClient: true, environment: env), isFalse);
+    expect(tokenCollectionForAgent('pi-coding-agent/1.2.3-claude', isClient: true, environment: env), isTrue);
+    expect(tokenCollectionForAgent('claude-code/2.0.0', isClient: true, environment: env), isFalse);
+    expect(tokenCollectionForAgent('gateway/claude-code', isClient: true, environment: env), isFalse);
+
+    File(cfgPath).writeAsStringSync(
+      jsonEncode({
+        'token_collection': {
+          'pi': false,
+          'claude': true,
+        },
+      }),
+    );
+    expect(tokenCollectionForAgent('pi-coding-agent/1.2.3', isClient: true, environment: env), isFalse);
+    expect(tokenCollectionForAgent('pi-coding-agent/1.2.3-claude', isClient: true, environment: env), isFalse);
+    expect(tokenCollectionForAgent('claude-code', isClient: true, environment: env), isTrue);
+  });
 }

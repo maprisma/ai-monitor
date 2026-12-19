@@ -172,8 +172,16 @@ const _workIdSpec = _FieldSpec.str(
 );
 const _inTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Input tokens used so far, if known.');
 const _outTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Output tokens used so far, if known.');
-const _cacheReadTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Cache-read input tokens, if known.');
-const _cacheWriteTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Cache-write input tokens, if known.');
+const _cacheReadTokSpec = _FieldSpec.intVal(
+  0,
+  _mcpMaxTokens,
+  'Cache-read input tokens, if known.',
+);
+const _cacheWriteTokSpec = _FieldSpec.intVal(
+  0,
+  _mcpMaxTokens,
+  'Cache-write input tokens, if known.',
+);
 const _reasoningTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Reasoning or thinking tokens, if known.');
 const _costSpec = _FieldSpec.numVal(0, 1000000, 'Estimated cost in US dollars, if known.');
 const _outcomeSpec = _FieldSpec.enumVal(

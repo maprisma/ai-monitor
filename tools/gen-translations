@@ -65,6 +65,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 days",
         "undoNamed": "Undo ({0})",
         "retentionConfirmBtn": "Delete older tasks",
+        "impactCacheCaveat": "Note: cache-read and cache-write tokens are shown as reported; if a provider already includes them in input tokens, estimates may double-count.",
+        "workDeletedWalPending": "Entry deleted; WAL truncation did not complete, so deleted data may remain in the WAL until it is truncated or removed.",
         "readHistoryHint": (
             "When on, every connected assistant can read all fields of every task — "
             "titles, topics, descriptions, summaries, highlights, tags, agent, model, "
@@ -107,6 +109,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 Tage",
         "undoNamed": "Rückgängig ({0})",
         "retentionConfirmBtn": "Ältere Aufgaben löschen",
+        "impactCacheCaveat": "Hinweis: Cache-Lese- und Cache-Schreib-Tokens werden wie gemeldet angezeigt; enthält ein Anbieter sie bereits in den Eingabe-Tokens, können Schätzungen doppelt zählen.",
+        "workDeletedWalPending": "Eintrag gelöscht; die WAL-Kürzung wurde nicht abgeschlossen, sodass gelöschte Daten im WAL bleiben können, bis er gekürzt oder entfernt wird.",
         "readHistoryHint": (
             "Wenn eingeschaltet, kann jeder verbundene Assistent alle Felder jeder Aufgabe "
             "lesen – Titel, Thema, Beschreibungen, Zusammenfassungen, Highlights, Tags, "
@@ -148,6 +152,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 jours",
         "undoNamed": "Annuler ({0})",
         "retentionConfirmBtn": "Supprimer les anciennes tâches",
+        "impactCacheCaveat": "Remarque : les jetons de lecture et d'écriture du cache sont affichés tels que signalés ; si un fournisseur les inclut déjà dans les jetons d'entrée, les estimations peuvent les compter deux fois.",
+        "workDeletedWalPending": "Entrée supprimée ; la troncature du WAL ne s'est pas terminée, des données supprimées peuvent donc rester dans le WAL jusqu'à sa troncature ou sa suppression.",
         "readHistoryHint": (
             "Activé, chaque assistant connecté peut lire tous les champs de chaque tâche : "
             "titres, sujets, descriptions, résumés, points forts, étiquettes, noms d’agent, "
@@ -189,6 +195,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 días",
         "undoNamed": "Deshacer ({0})",
         "retentionConfirmBtn": "Eliminar tareas antiguas",
+        "impactCacheCaveat": "Nota: los tokens de lectura y escritura de caché se muestran tal como se informan; si un proveedor ya los incluye en los tokens de entrada, las estimaciones pueden contarlos dos veces.",
+        "workDeletedWalPending": "Entrada eliminada; el truncado del WAL no se completó, por lo que los datos eliminados pueden permanecer en el WAL hasta que se trunque o elimine.",
         "readHistoryHint": (
             "Activado, cada asistente conectado puede leer todos los campos de cada tarea: "
             "títulos, temas, descripciones, resúmenes, puntos clave, etiquetas, nombres de "
@@ -230,6 +238,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 giorni",
         "undoNamed": "Annulla ({0})",
         "retentionConfirmBtn": "Elimina attività più vecchie",
+        "impactCacheCaveat": "Nota: i token di lettura e scrittura della cache sono mostrati come segnalati; se un provider li include già nei token di input, le stime potrebbero contarli due volte.",
+        "workDeletedWalPending": "Voce eliminata; il troncamento del WAL non è stato completato, quindi i dati eliminati possono rimanere nel WAL finché non viene troncato o rimosso.",
         "readHistoryHint": (
             "Se attivo, ogni assistente connesso può leggere tutti i campi di ogni attività: "
             "titoli, argomenti, descrizioni, riepiloghi, punti chiave, tag, nomi di agente, "
@@ -271,6 +281,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 dias",
         "undoNamed": "Anular ({0})",
         "retentionConfirmBtn": "Apagar tarefas antigas",
+        "impactCacheCaveat": "Nota: tokens de leitura e gravação de cache são exibidos como informados; se um provedor já os inclui nos tokens de entrada, as estimativas podem contar em duplicidade.",
+        "workDeletedWalPending": "Entrada apagada; o truncamento do WAL não foi concluído, portanto os dados apagados podem permanecer no WAL até ser truncado ou removido.",
         "readHistoryHint": (
             "Ativado, cada assistente ligado pode ler todos os campos de cada tarefa: "
             "títulos, temas, descrições, resumos, destaques, etiquetas, nomes de agente, "
@@ -312,6 +324,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 dagen",
         "undoNamed": "Ongedaan maken ({0})",
         "retentionConfirmBtn": "Oudere taken verwijderen",
+        "impactCacheCaveat": "Opmerking: cache-lees- en cache-schrijftokens worden getoond zoals gemeld; als een aanbieder ze al bij invoertokens meetelt, kunnen schattingen dubbel tellen.",
+        "workDeletedWalPending": "Vermelding verwijderd; het afkappen van de WAL is niet voltooid, waardoor verwijderde gegevens in de WAL kunnen blijven tot deze wordt afgekapt of verwijderd.",
         "readHistoryHint": (
             "Ingeschakeld kan elke verbonden assistent alle velden van elke taak lezen: "
             "titels, onderwerpen, beschrijvingen, samenvattingen, hoogtepunten, tags, "
@@ -353,6 +367,8 @@ APP_OVERRIDES: dict[str, dict[str, str]] = {
         "days90": "90 dni",
         "undoNamed": "Cofnij ({0})",
         "retentionConfirmBtn": "Usuń starsze zadania",
+        "impactCacheCaveat": "Uwaga: tokeny odczytu i zapisu pamięci podręcznej są pokazywane tak, jak zostały zgłoszone; jeśli dostawca wlicza je już do tokenów wejściowych, szacunki mogą liczyć je podwójnie.",
+        "workDeletedWalPending": "Wpis usunięty; skracanie WAL nie zostało ukończone, więc usunięte dane mogą pozostać w WAL do czasu jego skrócenia lub usunięcia.",
         "readHistoryHint": (
             "Po włączeniu każdy połączony asystent może czytać wszystkie pola każdego "
             "zadania: tytuły, tematy, opisy, podsumowania, najważniejsze punkty, tagi, "

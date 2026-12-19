@@ -1140,11 +1140,15 @@ class AppState extends ChangeNotifier {
 
   /// Edit a finished work's title and summary from the GUI.
   /// Returns `null` on success, or an error message on failure.
+  bool _lastDeleteWalTruncated = true;
+  bool get lastDeleteWalTruncated => _lastDeleteWalTruncated;
+
   String? editFinishedWork(
     String workId, {
     required String title,
     required String summary,
     String? expectedUpdatedAt,
+    int? expectedRevision,
   }) {
     final s = _store;
     if (s == null) return storeError ?? 'Storage is unavailable.';
@@ -1154,6 +1158,7 @@ class AppState extends ChangeNotifier {
         title: title,
         summary: summary,
         expectedUpdatedAt: expectedUpdatedAt,
+        expectedRevision: expectedRevision,
       );
       _reloadWorkData(forcePageRefresh: true);
       _reloadSettingsAndTopics();
@@ -1169,7 +1174,11 @@ class AppState extends ChangeNotifier {
 
   /// Delete a single finished work entry from the GUI (with explicit confirmation).
   /// Returns `null` on success, or an error message on failure.
-  String? deleteFinishedWork(String workId, {String? expectedUpdatedAt}) {
+  String? deleteFinishedWork(
+    String workId, {
+    String? expectedUpdatedAt,
+    int? expectedRevision,
+  }) {
     final s = _store;
     if (s == null) return storeError ?? 'Storage is unavailable.';
     try {
@@ -1177,7 +1186,9 @@ class AppState extends ChangeNotifier {
         workId,
         confirm: true,
         expectedUpdatedAt: expectedUpdatedAt,
+        expectedRevision: expectedRevision,
       );
+      _lastDeleteWalTruncated = s.lastWalTruncated;
       if (!deleted) {
         _reloadWorkData(forcePageRefresh: true);
         _reloadSettingsAndTopics();
@@ -1265,9 +1276,12 @@ class AppState extends ChangeNotifier {
       _reloadWorkData(forcePageRefresh: true);
       _reloadSettingsAndTopics();
       settingsError = false;
-      settingsMessage = pruned > 0
+      final baseMsg = pruned > 0
           ? i18n.trn('prunedN', pruned)
           : i18n.tr('settingsSaved');
+      settingsMessage = (pruned > 0 && _store?.lastWalTruncated == false)
+          ? '$baseMsg ${i18n.tr('workDeletedWalPending')}'
+          : baseMsg;
     } on SettingsError catch (e) {
       settingsError = true;
       settingsMessage = e.message;
@@ -1367,7 +1381,10 @@ class AppState extends ChangeNotifier {
       _reloadWorkData(forcePageRefresh: true);
       _reloadSettingsAndTopics();
       topicError = false;
-      topicMessage = i18n.trn('clearedN', deleted);
+      final baseMsg = i18n.trn('clearedN', deleted);
+      topicMessage = (deleted > 0 && !s.lastWalTruncated)
+          ? '$baseMsg ${i18n.tr('workDeletedWalPending')}'
+          : baseMsg;
     } on StoreError catch (e) {
       topicError = true;
       topicMessage = e.message;
@@ -1394,7 +1411,10 @@ class AppState extends ChangeNotifier {
       _reloadWorkData(forcePageRefresh: true);
       _reloadSettingsAndTopics();
       settingsError = false;
-      settingsMessage = i18n.trn('clearedN', deleted);
+      final baseMsg = i18n.trn('clearedN', deleted);
+      settingsMessage = (deleted > 0 && !s.lastWalTruncated)
+          ? '$baseMsg ${i18n.tr('workDeletedWalPending')}'
+          : baseMsg;
     } on StoreError catch (e) {
       settingsError = true;
       settingsMessage = e.message;

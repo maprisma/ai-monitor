@@ -580,6 +580,17 @@ class _ImpactEstimateCard extends StatelessWidget {
                 fontSize: 10.5,
               ),
             ),
+            if (estimate.hasEstimate && estimate.cacheOverlapUncertain) ...[
+              const SizedBox(height: 4),
+              Text(
+                i18n.tr('impactCacheCaveat'),
+                key: const ValueKey('stats-impact-cache-caveat'),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
           ],
         ),
       ),

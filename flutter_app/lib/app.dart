@@ -23,6 +23,7 @@ import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
+import 'package:path/path.dart' as p;
 
 import 'app_state.dart';
 import 'desktop_look.dart';
@@ -129,10 +130,10 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     }
   }
 
-  static String _readInstalledAppVersion({String fallback = '0.3.5'}) {
+  static String _readInstalledAppVersion({String fallback = '0.3.6'}) {
     try {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
-      final file = File('$exeDir/data/flutter_assets/version.json');
+      final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));
       if (file.existsSync()) {
         final decoded = jsonDecode(file.readAsStringSync());
         if (decoded is Map) {

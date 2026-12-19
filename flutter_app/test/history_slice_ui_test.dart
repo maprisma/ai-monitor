@@ -219,7 +219,7 @@ void main() {
       topic: 'OverlapTopic',
       agent: 'Claude',
       durationMinutes: 120,
-      endedAt: DateTime(dayDt.year, dayDt.month, dayDt.day, 14, 0).toUtc().toIso8601String(),
+      endedAt: DateTime(dayDt.year, dayDt.month, dayDt.day, 14, 1).toUtc().toIso8601String(),
     );
     store.log(
       'Cluster task 3',
@@ -227,7 +227,7 @@ void main() {
       topic: 'OverlapTopic',
       agent: 'Gemini',
       durationMinutes: 120,
-      endedAt: DateTime(dayDt.year, dayDt.month, dayDt.day, 14, 0).toUtc().toIso8601String(),
+      endedAt: DateTime(dayDt.year, dayDt.month, dayDt.day, 14, 2).toUtc().toIso8601String(),
     );
     store.close();
 

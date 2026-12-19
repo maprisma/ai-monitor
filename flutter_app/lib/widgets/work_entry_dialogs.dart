@@ -33,6 +33,7 @@ Future<void> openDeleteWorkDialog(
   final title = (work['title'] ?? '').toString();
   final workId = (work['id'] ?? '').toString();
   final expectedUpdatedAt = work['updated_at']?.toString();
+  final expectedRevision = (work['revision'] as num?)?.toInt();
 
   final confirmed = await showDialog<bool>(
     context: context,
@@ -65,12 +66,18 @@ Future<void> openDeleteWorkDialog(
   final err = state.deleteFinishedWork(
     workId,
     expectedUpdatedAt: expectedUpdatedAt,
+    expectedRevision: expectedRevision,
   );
   if (!context.mounted) return;
+  final walTruncated = state.lastDeleteWalTruncated;
+  final msg = err ??
+      (walTruncated
+          ? i18n.tr('workDeleted')
+          : i18n.tr('workDeletedWalPending'));
   ScaffoldMessenger.maybeOf(context)?.showSnackBar(
     SnackBar(
-      content: Text(err ?? i18n.tr('workDeleted')),
-      duration: Duration(seconds: err == null ? 2 : 4),
+      content: Text(msg),
+      duration: Duration(seconds: (err == null && walTruncated) ? 2 : 4),
     ),
   );
 }
@@ -108,6 +115,7 @@ class _EditWorkDialogState extends State<_EditWorkDialog> {
       title: _title.text,
       summary: _summary.text,
       expectedUpdatedAt: widget.work['updated_at']?.toString(),
+      expectedRevision: (widget.work['revision'] as num?)?.toInt(),
     );
     if (err != null) {
       setState(() => _error = err);

@@ -1,13 +1,27 @@
 # Maprisma AI Journal
 
-A standalone Linux desktop app (formerly *Maprisma AI Monitor*) that keeps a
+A standalone Linux and Windows desktop app (formerly *Maprisma AI Monitor*) that keeps a
 simple, readable diary of the work your AI assistants do for you: writing and
 editing texts, research, planning, learning, translating, emails, spreadsheets,
 home automation, pictures, websites, and coding.
 
-Works across **COSMIC**, **KDE Plasma**, **Hyprland / Omarchy**, and other
-Linux desktops, following your desktop palette, fonts, corners, and shared
-Maprisma window style (`~/.config/maprisma/windows.json`).
+Works across **COSMIC**, **KDE Plasma**, **Hyprland / Omarchy**, other Linux
+desktops, and **Windows**, following your desktop palette, fonts, corners, and
+shared Maprisma window style (`~/.config/maprisma/windows.json`).
+
+## Screenshots
+
+| Agent Map & Live Receiving | Today & Quick Note |
+| --- | --- |
+| ![Agent Map with live receiving indicators](docs/screenshots/ai-monitor-map.webp) | ![Today view with running tasks and Quick Note](docs/screenshots/ai-monitor-today.webp) |
+
+| Exact-Day History & Task Spans | Stats, Costs & Energy/Water Estimates |
+| --- | --- |
+| ![History view with exact-day drill-down and multi-lane Task Spans](docs/screenshots/ai-monitor-history.webp) | ![Stats view with Time/Tokens/Cost chart and opt-in Energy and Water scenario estimates](docs/screenshots/ai-monitor-stats.webp) |
+
+| Read-Only Analyze Tab |
+| --- |
+| ![Analyze tab for Rules, Skills, and MCP startup context](docs/screenshots/ai-monitor-analyze.webp) |
 
 **Made for everyone, not only developers.** You do not need to know what an MCP
 server is or edit any settings files by hand:
@@ -16,10 +30,30 @@ server is or edit any settings files by hand:
   History, and Stats clean and approachable—hiding token counts, cost details,
   regex rule complexity, the Group × Agent matrix, CSV export, and Git badges.
   Switch to **Developer** mode in **Settings → Experience mode** (`ui_mode` in
-  `~/.config/ai-monitor/config.json`) to reveal tokens, costs, CSV export,
-  regex rules, Group × Agent stats, and optional Git/GitHub repository context.
-- **Quick note for browser AIs.** Use **+ Quick note** on **Today** to log a
-  task from ChatGPT Web, Claude Web, Gemini Web, or any quick note in seconds.
+  `~/.config/ai-monitor/config.json`) to reveal tokens, costs, cache/reasoning
+  breakdowns, Energy & Water scenario estimates, CSV export, regex rules,
+  Group × Agent stats, and optional Git/GitHub repository context.
+- **Live receiving indicators.** A green indicator on the **Map** tab (and on
+  the COSMIC panel applet / KDE & Hyprland tray icon) highlights assistants that
+  are actively sending or recently sent journal data (excluding manual notes).
+- **Optional per-agent token collection & session import.** Switch token and
+  cost collection on or off per assistant in Settings (gated on both the client
+  identifier and display label; fails closed on damaged or unsafe config).
+  Developer mode can also import reported usage from Pi and Claude Code session
+  logs without modifying source files.
+- **Unified Stats chart & opt-in Energy/Water estimates.** Switch Stats between
+  **Time**, **Tokens**, and **Cost**, grouped by agent or topic group, with
+  cache/reasoning coverage counts. In Developer mode, opt in to transparent
+  **Energy & Water scenario estimates** computed from collected tokens and a
+  versioned factor table (`impact_factors.json`) with visible primary sources,
+  cache-overlap caveats, and pasted-JSON updates, preview, rollback, and reset —
+  making no network requests.
+- **Quick note, inline Edit/Delete & exact-day History.** Use **+ Quick note**
+  on **Today** (with optional backdating) to log tasks from browser AIs. Edit or
+  permanently delete finished entries from their menu with same-second revision
+  guards (UI-only, never exposed over MCP) and honest WAL truncation feedback.
+  Drill into exact calendar days on **History** with multi-lane **Task spans**
+  and cursor pagination.
 - **Instant History search.** Search across titles, topics, summaries,
   highlights, assistants, and repository names in both modes.
 - **Copy for another AI.** Every finished task card has a **Copy for another AI**
@@ -67,7 +101,8 @@ Supported agents:
   - `status`, `outcome` (`done`, `partial`, `cancelled`, `auto_closed`)
   - `agent`, `model`, `client`, `language`
   - `started_at`, `updated_at`, `ended_at`, `paused_at`, `active_seconds`
-  - `input_tokens`, `output_tokens`, `cost_usd` (only when reported by the agent)
+  - `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd` (only when reported by the agent and enabled in Settings)
+  - `revision` (optimistic concurrency guard for UI-only edit/delete; schema v6 trigger also advances on usage imports)
   - `billing` and `billing_plan` (payment type snapshot copied from your
     Settings when the task starts)
   - Optional Developer mode Git/GitHub context (schema v4): `repo_name`,
@@ -187,6 +222,12 @@ binaries into `~/.local/bin`, writes desktop entries with absolute paths into
 into `~/.config/autostart`, and installs the icons into
 `~/.local/share/icons/hicolor`. Run `./uninstall.sh` to remove them (your work
 log and settings are kept).
+
+### Windows portable zip
+
+Download `Maprisma-AI-Journal-Windows-x64.zip` from the latest GitHub Release,
+extract it to a folder of your choice, and run `maprisma_ai_monitor.exe`. The
+bundled `maprisma-ai-monitor-mcp.exe` sits alongside it for MCP connections.
 
 ### Portable AppImage
 

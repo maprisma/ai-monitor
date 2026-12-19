@@ -297,6 +297,7 @@ bool tokenCollectionForAgent(
   Object? agent, {
   Map<String, Object?>? config,
   bool readDisk = true,
+  bool isClient = false,
   String? configPath,
   Map<String, String>? environment,
   int? expectedUid,
@@ -310,13 +311,26 @@ bool tokenCollectionForAgent(
             )
           : null);
   if (cfg == null) return false;
-  final key = agentKey(agent) ?? normalizeAgentSlug(agent);
+  final Object? target =
+      (isClient && agent is String && _isVersionedClientName(agent))
+          ? agent.split('/').first.trim()
+          : agent;
+  final key = agentKey(target) ?? normalizeAgentSlug(target);
   if (key == null) return true;
   final raw = cfg['token_collection'];
   if (raw is! Map) return true;
   final entry = raw[key];
   if (entry is bool) return entry;
   return true;
+}
+
+final RegExp _versionSuffixRe = RegExp(r'^v?\d', caseSensitive: false);
+
+bool _isVersionedClientName(String raw) {
+  final slash = raw.indexOf('/');
+  if (slash <= 0 || slash + 1 >= raw.length) return false;
+  final suffix = raw.substring(slash + 1).trim();
+  return _versionSuffixRe.hasMatch(suffix);
 }
 
 /// Read all valid per-agent token collection overrides from `config.json`.
