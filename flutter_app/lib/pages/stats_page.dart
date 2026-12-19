@@ -299,7 +299,10 @@ class StatsPage extends StatelessWidget {
                                   formatValue: (v) =>
                                       _formatMetricValue(v, effectiveMetric, i18n),
                                   i18n: i18n,
-                                  onSelectDay: state.openHistoryForDay,
+                                  onSelectDay: (day) => state.openHistoryForDay(
+                                    day,
+                                    group: state.statsGroup,
+                                  ),
                                 ),
                         ),
                       ],

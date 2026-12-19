@@ -17,6 +17,7 @@ import 'topic_groups.dart';
 const int defaultHistoryDays = 30;
 const int defaultExportDays = 30;
 const int maxListWorks = 100;
+const int maxMarkdownExportWorks = 2000;
 const int maxAgentQueries = 20;
 
 const List<String> validPeriods = <String>['7d', '30d', 'all'];
@@ -839,6 +840,8 @@ String _renderExportMarkdown(
   Map<String, Object?> totals,
   List<Map<String, Object?>> daysGrouped,
   int cleanDays, {
+  String? exactDay,
+  int? exportLimit,
   List<Map<String, Object?>> byGroup = const [],
   String Function(String id, String name)? groupLabel,
   List<String> filters = const [],
@@ -853,13 +856,18 @@ String _renderExportMarkdown(
   final end = sliceDate(period['to']);
   final totalWorks = _intSeconds(totals['works']);
   final totalSecs = _intSeconds(totals['active_seconds']);
+  final periodLine = exactDay != null
+      ? 'Period: ${_mdInlineCap(exactDay, cap: 20)} (1 day)'
+      : 'Period: $start to $end ($cleanDays days)';
 
   final lines = <String>[
     '# AI Monitor \u2014 Work Log',
     '',
-    'Period: $start to $end ($cleanDays days)',
+    periodLine,
     if (filters.isNotEmpty) 'Filter: ${filters.join(' \u00b7 ')}',
     'Works: $totalWorks \u00b7 Active time: ${_formatDuration(totalSecs)}',
+    if (exportLimit != null && totalWorks > exportLimit)
+      'Note: Showing the latest $exportLimit of $totalWorks matching entries.',
   ];
 
   if (includeUsage) {
@@ -1077,14 +1085,47 @@ String exportReport(
     final period = rep['period'] is Map
         ? Map<String, Object?>.from(rep['period'] as Map)
         : const <String, Object?>{};
-    final daysGrouped = historyReport(
-      store,
-      days: cleanDays,
-      day: cleanDay,
-      topic: topic,
-      agent: agent,
-      group: group,
-      query: query,
+    final collected = <Map<String, Object?>>[];
+    final seenIds = <String>{};
+    String? cursorStartedAt;
+    String? cursorId;
+    while (collected.length < maxMarkdownExportWorks) {
+      final page = store.list(
+        days: cleanDays,
+        day: cleanDay,
+        topic: topic,
+        agent: agent,
+        group: group,
+        query: query,
+        status: 'all',
+        limit: maxListWorks,
+        beforeStartedAt: cursorStartedAt,
+        beforeId: cursorId,
+      );
+      if (page.isEmpty) break;
+      for (final row in page) {
+        if (collected.length >= maxMarkdownExportWorks) break;
+        final id = (row['id'] ?? '').toString();
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+        collected.add(row);
+      }
+      if (page.length < maxListWorks) break;
+      final last = page.last;
+      final nextStarted = last['started_at']?.toString();
+      final nextId = last['id']?.toString();
+      if (nextStarted == null ||
+          nextStarted.isEmpty ||
+          nextId == null ||
+          nextId.isEmpty) {
+        break;
+      }
+      cursorStartedAt = nextStarted;
+      cursorId = nextId;
+    }
+    final daysGrouped = groupHistoryWorksByDay(
+      collected,
+      exactDay: cleanDay,
+      nowTs: nowTs,
     );
     final byGroup = (rep['groups'] as List? ?? const []).cast<Map<String, Object?>>();
     final filterBits = <String>[
@@ -1103,6 +1144,8 @@ String exportReport(
       totals,
       daysGrouped,
       cleanDays,
+      exactDay: cleanDay,
+      exportLimit: maxMarkdownExportWorks,
       byGroup: byGroup,
       groupLabel: groupLabel,
       filters: filterBits,

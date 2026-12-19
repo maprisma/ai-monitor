@@ -389,6 +389,20 @@ void main() {
       final overflowCount = blocks.where((b) => b.overflowed).length;
       expect(overflowCount, 1);
       expect(blocks.firstWhere((b) => b.work['id'] == 'w-c').overflowed, isTrue);
+
+      // Three consecutive 1-minute tasks must NOT trigger overflowed = true.
+      final seq = <Map<String, Object?>>[
+        for (var i = 0; i < 3; i++)
+          {
+            'id': 'seq-$i',
+            'agent': 'Pi',
+            'status': 'done',
+            'started_at': DateTime(2026, 12, 10, 10, i).toUtc().toIso8601String(),
+            'ended_at': DateTime(2026, 12, 10, 10, i + 1).toUtc().toIso8601String(),
+          },
+      ];
+      final seqBlocks = computeDayBlocks(seq, day, nowMs, splitLanes: true);
+      expect(seqBlocks.where((b) => b.overflowed), isEmpty);
     });
   });
 }

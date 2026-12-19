@@ -260,10 +260,67 @@ void main() {
     // Cluster starts collapsed -> task card not visible yet.
     expect(find.byKey(ValueKey('hist-${w1['id']}')), findsNothing);
 
-    // Tap timeline block -> expands its cluster and reveals the card.
+    // Tap timeline block -> opens overlap chooser for the 3 overlapping spans.
     await tester.tap(find.byKey(ValueKey('timeline-block-$dayStr-${w1['id']}')));
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const ValueKey('timeline-overlap-chooser')), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('timeline-choice-${w1['id']}')));
+    await tester.pumpAndSettle();
+
     expect(find.byKey(ValueKey('hist-${w1['id']}')), findsOneWidget);
+  });
+
+  testWidgets('Stats drill-down clears stale History search and carries over Stats group', (tester) async {
+    final now = DateTime.now();
+    final target = DateTime(now.year, now.month, now.day - 1, 11, 0);
+    final targetDay = fmtLocalDay(target);
+    final store = openStore(dataDir: dataDir, environment: env);
+    store.log(
+      'Coding task',
+      'Done.',
+      topic: 'Website',
+      agent: 'Pi',
+      durationMinutes: 15,
+      endedAt: target.toUtc().toIso8601String(),
+    );
+    store.log(
+      'Mail task',
+      'Done.',
+      topic: 'Email',
+      agent: 'Claude',
+      durationMinutes: 10,
+      endedAt: target.toUtc().toIso8601String(),
+    );
+    store.close();
+
+    final state = makeState();
+    addTearDown(state.dispose);
+    state.setHistoryFilters(query: 'nonexistent-search');
+    state.setStatsGroup('coding');
+    state.setTab(MonitorTab.stats);
+
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      AiMonitorApp(
+        state: state,
+        followWindowStyle: false,
+        followDesktopLook: false,
+        enableWindowKeepers: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(ValueKey('stats-day-bar-$targetDay')));
+    await tester.pumpAndSettle();
+
+    expect(state.historyQuery, isEmpty);
+    expect(state.historyGroup, 'coding');
+    expect(find.text('Coding task'), findsOneWidget);
+    expect(find.text('Mail task'), findsNothing);
   });
 }

@@ -1438,7 +1438,7 @@ class Store {
         'FROM session_links WHERE work_id = ?',
         [workId],
       ).first;
-      final sets = <String, Object?>{'updated_at': ts};
+      final sets = <String, Object?>{};
       if (agg['itok'] is num) sets['input_tokens'] = (agg['itok'] as num).toInt();
       if (agg['otok'] is num) sets['output_tokens'] = (agg['otok'] as num).toInt();
       if (_worksColumns.contains('cache_read_tokens') && agg['crtok'] is num) {
@@ -1453,6 +1453,7 @@ class Store {
       if (agg['cost'] is num && (agg['cost'] as num).isFinite) {
         sets['cost_usd'] = double.parse((agg['cost'] as num).toDouble().toStringAsFixed(6));
       }
+      if (sets.isEmpty) return null;
       final assignments = sets.keys.map((k) => '$k = ?').join(', ');
       conn.execute(
         'UPDATE works SET $assignments WHERE id = ?',
@@ -1529,20 +1530,31 @@ class Store {
           .toList();
       if (candidates.isEmpty) return;
 
-      // Legacy adoption: if a work already has the exact same (in, out) totals
-      // and is not already claimed by another session link, adopt it and
-      // backfill any newly captured cache/reasoning/cost fields.
+      // Legacy adoption: check unlinked overlapping candidates that already
+      // carry token counts (from pre-v5 window attachment).
+      var hasUnlinkedPopulated = false;
       for (final row in candidates) {
-        final sameInOut =
-            row['input_tokens'] == inTok && row['output_tokens'] == outTok;
-        final costOk = cost == null || row['cost_usd'] == null || row['cost_usd'] == cost;
-        if (!sameInOut || !costOk) continue;
+        final hasAnyRowTok =
+            row['input_tokens'] != null ||
+            row['output_tokens'] != null ||
+            (_worksColumns.contains('cache_read_tokens') && row['cache_read_tokens'] != null) ||
+            (_worksColumns.contains('cache_write_tokens') && row['cache_write_tokens'] != null) ||
+            (_worksColumns.contains('reasoning_tokens') && row['reasoning_tokens'] != null);
+        if (!hasAnyRowTok) continue;
         final workId = row['id'] as String;
         final linked = conn.select(
           'SELECT COUNT(*) AS c FROM session_links WHERE work_id = ?',
           [workId],
         ).first['c'] as int;
         if (linked > 0) continue;
+
+        final sameInOut =
+            row['input_tokens'] == inTok && row['output_tokens'] == outTok;
+        final costOk = cost == null || row['cost_usd'] == null || row['cost_usd'] == cost;
+        if (!sameInOut || !costOk) {
+          hasUnlinkedPopulated = true;
+          continue;
+        }
 
         conn.execute(
           'INSERT INTO session_links '
@@ -1582,12 +1594,22 @@ class Store {
         return;
       }
 
+      // If an unlinked overlapping work already has tokens, a pre-v5 session
+      // may have grown before upgrade — do NOT assign it to another empty work.
+      if (hasUnlinkedPopulated) return;
+
       // Fresh match: pick closest overlapping work with no tokens yet.
       final targetMid = (lo + hi) ~/ 2;
       Row? best;
       var bestDist = 1 << 60;
       for (final row in candidates) {
-        if (row['input_tokens'] != null || row['output_tokens'] != null) continue;
+        final hasAnyRowTok =
+            row['input_tokens'] != null ||
+            row['output_tokens'] != null ||
+            (_worksColumns.contains('cache_read_tokens') && row['cache_read_tokens'] != null) ||
+            (_worksColumns.contains('cache_write_tokens') && row['cache_write_tokens'] != null) ||
+            (_worksColumns.contains('reasoning_tokens') && row['reasoning_tokens'] != null);
+        if (hasAnyRowTok) continue;
         final wStart = _parseIsoUtc(row['started_at']?.toString()) ?? lo;
         final wEnd =
             _parseIsoUtc((row['ended_at'] ?? row['updated_at'])?.toString()) ?? wStart;
@@ -1627,10 +1649,7 @@ class Store {
     return result;
   });
 
-  /// Attach reported token/cost usage to an existing work whose active window
-  /// overlaps `[startSec, endSec]` for [agent]. Returns the updated work map
-  /// or `null` if no matching work needed an update.
-  Map<String, Object?>? attachUsageByWindow({
+  ({bool matched, Map<String, Object?>? work}) _attachUsageByWindowInternal({
     required String agent,
     required int startSec,
     required int endSec,
@@ -1655,12 +1674,12 @@ class Store {
         cacheWriteTok == null &&
         reasoningTok == null &&
         cost == null) {
-      return null;
+      return (matched: false, work: null);
     }
 
     final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
-    if (cleanAgentRaw.isEmpty) return null;
-    if (!isTokenCollectionEnabled(cleanAgentRaw)) return null;
+    if (cleanAgentRaw.isEmpty) return (matched: false, work: null);
+    if (!isTokenCollectionEnabled(cleanAgentRaw)) return (matched: false, work: null);
 
     final lo = startSec <= endSec ? startSec : endSec;
     final hi = startSec <= endSec ? endSec : startSec;
@@ -1676,14 +1695,29 @@ class Store {
     final candidates = windowRows
         .where((row) => _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']))
         .toList();
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty) return (matched: false, work: null);
+
+    final hasCrCol = _worksColumns.contains('cache_read_tokens');
+    final hasCwCol = _worksColumns.contains('cache_write_tokens');
+    final hasRCol = _worksColumns.contains('reasoning_tokens');
 
     if (!overwrite) {
       for (final row in candidates) {
-        if (row['input_tokens'] == inTok &&
-            row['output_tokens'] == outTok &&
-            (cost == null || row['cost_usd'] == cost)) {
-          return null;
+        final inOk = inTok == null || row['input_tokens'] == inTok;
+        final outOk = outTok == null || row['output_tokens'] == outTok;
+        final crOk = !hasCrCol || cacheReadTok == null || row['cache_read_tokens'] == cacheReadTok;
+        final cwOk = !hasCwCol || cacheWriteTok == null || row['cache_write_tokens'] == cacheWriteTok;
+        final rOk = !hasRCol || reasoningTok == null || row['reasoning_tokens'] == reasoningTok;
+        final costOk = cost == null || row['cost_usd'] == cost;
+        final samePresent =
+            (inTok != null && row['input_tokens'] == inTok) ||
+            (outTok != null && row['output_tokens'] == outTok) ||
+            (hasCrCol && cacheReadTok != null && row['cache_read_tokens'] == cacheReadTok) ||
+            (hasCwCol && cacheWriteTok != null && row['cache_write_tokens'] == cacheWriteTok) ||
+            (hasRCol && reasoningTok != null && row['reasoning_tokens'] == reasoningTok) ||
+            (cost != null && row['cost_usd'] == cost);
+        if (samePresent && inOk && outOk && crOk && cwOk && rOk && costOk) {
+          return (matched: true, work: null);
         }
       }
     }
@@ -1693,10 +1727,21 @@ class Store {
     var bestMissing = false;
     var bestDist = 1 << 60;
     for (final row in candidates) {
-      final hasNone = row['input_tokens'] == null && row['output_tokens'] == null;
-      if (!overwrite && !hasNone && (cost == null || row['cost_usd'] != null)) {
-        continue;
-      }
+      final needsUpdate =
+          overwrite ||
+          (inTok != null && row['input_tokens'] == null) ||
+          (outTok != null && row['output_tokens'] == null) ||
+          (hasCrCol && cacheReadTok != null && row['cache_read_tokens'] == null) ||
+          (hasCwCol && cacheWriteTok != null && row['cache_write_tokens'] == null) ||
+          (hasRCol && reasoningTok != null && row['reasoning_tokens'] == null) ||
+          (cost != null && row['cost_usd'] == null);
+      if (!needsUpdate) continue;
+      final hasNone =
+          row['input_tokens'] == null &&
+          row['output_tokens'] == null &&
+          (!hasCrCol || row['cache_read_tokens'] == null) &&
+          (!hasCwCol || row['cache_write_tokens'] == null) &&
+          (!hasRCol || row['reasoning_tokens'] == null);
       final wStart = _parseIsoUtc(row['started_at']?.toString()) ?? lo;
       final wEnd =
           _parseIsoUtc((row['ended_at'] ?? row['updated_at'])?.toString()) ?? wStart;
@@ -1709,7 +1754,7 @@ class Store {
         bestDist = dist;
       }
     }
-    if (best == null) return null;
+    if (best == null) return (matched: false, work: null);
 
     final sets = <String, Object?>{};
     if (inTok != null && (overwrite || best['input_tokens'] == null)) {
@@ -1719,27 +1764,26 @@ class Store {
       sets['output_tokens'] = outTok;
     }
     if (cacheReadTok != null &&
-        _worksColumns.contains('cache_read_tokens') &&
+        hasCrCol &&
         (overwrite || best['cache_read_tokens'] == null)) {
       sets['cache_read_tokens'] = cacheReadTok;
     }
     if (cacheWriteTok != null &&
-        _worksColumns.contains('cache_write_tokens') &&
+        hasCwCol &&
         (overwrite || best['cache_write_tokens'] == null)) {
       sets['cache_write_tokens'] = cacheWriteTok;
     }
     if (reasoningTok != null &&
-        _worksColumns.contains('reasoning_tokens') &&
+        hasRCol &&
         (overwrite || best['reasoning_tokens'] == null)) {
       sets['reasoning_tokens'] = reasoningTok;
     }
     if (cost != null && (overwrite || best['cost_usd'] == null)) {
       sets['cost_usd'] = cost;
     }
-    if (sets.isEmpty) return null;
+    if (sets.isEmpty) return (matched: true, work: null);
 
     final now = _now();
-    sets['updated_at'] = _isoUtc(now);
     final workId = best['id'] as String;
     late final Row updated;
     _tx(db, (conn) {
@@ -1751,8 +1795,37 @@ class Store {
       updated = _row(conn, workId)!;
     });
     _fixWalModes();
-    return _workMap(updated, now);
+    return (matched: true, work: _workMap(updated, now));
   });
+
+  /// Attach reported token/cost usage to an existing work whose active window
+  /// overlaps `[startSec, endSec]` for [agent]. Returns the updated work map
+  /// or `null` if no matching work needed an update.
+  Map<String, Object?>? attachUsageByWindow({
+    required String agent,
+    required int startSec,
+    required int endSec,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
+    Object? costUsd,
+    int toleranceSec = 120,
+    bool overwrite = false,
+  }) => _attachUsageByWindowInternal(
+    agent: agent,
+    startSec: startSec,
+    endSec: endSec,
+    inputTokens: inputTokens,
+    outputTokens: outputTokens,
+    cacheReadTokens: cacheReadTokens,
+    cacheWriteTokens: cacheWriteTokens,
+    reasoningTokens: reasoningTokens,
+    costUsd: costUsd,
+    toleranceSec: toleranceSec,
+    overwrite: overwrite,
+  ).work;
 
   /// Record externally captured usage (e.g. from an ACP runner) by attaching
   /// it to an overlapping work or logging a completed entry when missing.
@@ -1783,7 +1856,7 @@ class Store {
       };
     }
     if (endSec != null) {
-      final attached = attachUsageByWindow(
+      final attached = _attachUsageByWindowInternal(
         agent: agent,
         startSec: startSec ?? (endSec - 60),
         endSec: endSec,
@@ -1794,11 +1867,11 @@ class Store {
         reasoningTokens: reasoningTokens,
         costUsd: costUsd,
       );
-      if (attached != null) {
+      if (attached.matched) {
         return <String, Object?>{
           'matched': true,
           'created': false,
-          'work': attached,
+          'work': attached.work,
         };
       }
     }

@@ -421,8 +421,30 @@ void main() {
     );
     expect(p.basename(outPath), 'ai-monitor-2026-12-11.md');
     final text = File(outPath).readAsStringSync();
+    expect(text, contains('Period: 2026-12-11 (1 day)'));
     expect(text, contains('Day: 2026-12-11'));
     expect(text, contains('Late deploy'));
+  });
+
+  test('exportReport Markdown paginates past 100 works', () {
+    final tempDir = createPrivateTempDirectory(prefix: 'aim-rep-mdpage-');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final dataDir = p.join(tempDir.path, 'data');
+    final configPath = p.join(tempDir.path, 'config.json');
+    final exportDir = p.join(tempDir.path, 'exports');
+    final store = openStore(dataDir: dataDir, configPath: configPath);
+    addTearDown(store.close);
+
+    for (var i = 0; i < 105; i++) {
+      store.log('ExportEntry-$i', 'Done.', topic: 'Batch', agent: 'Pi', durationMinutes: 1);
+    }
+
+    final mdPath = exportReport(store, days: 7, targetDir: exportDir);
+    final md = File(mdPath).readAsStringSync();
+    expect(md, contains('ExportEntry-0'));
+    expect(md, contains('ExportEntry-104'));
   });
 
   test('statsReport exposes cache/reasoning totals and coverage, CSV appends new columns', () {

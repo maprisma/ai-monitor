@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'agents.dart';
@@ -174,20 +175,20 @@ List<File> _collectJsonlFiles(String rootPath, {required int limit}) {
 }
 
 _ParsedSessionUsage? _parseSessionFile(File file) {
-  int size;
-  try {
-    size = file.lengthSync();
-  } on FileSystemException {
-    return null;
-  }
-  if (size <= 0 || size > _maxSessionFileBytes) return null;
+  final bytes = readRegularBytes(
+    file.path,
+    maxBytes: _maxSessionFileBytes,
+    follow: false,
+  );
+  if (bytes == null || bytes.isEmpty) return null;
 
-  List<String> lines;
+  final String content;
   try {
-    lines = file.readAsLinesSync();
-  } on Object {
+    content = utf8.decode(bytes);
+  } on FormatException {
     return null;
   }
+  final lines = const LineSplitter().convert(content);
 
   int? minSec;
   int? maxSec;

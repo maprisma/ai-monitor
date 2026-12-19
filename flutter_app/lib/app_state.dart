@@ -144,6 +144,9 @@ class AppState extends ChangeNotifier {
   /// changed by the other app in the meantime is not overwritten (§9.4).
   ({String field, String match, String text})? editingRuleOld;
 
+  static const int maxHistoryLoadedPages = 20;
+  static const int maxHistoryLoadedWorks = maxHistoryLoadedPages * maxListWorks;
+
   // History page state
   int historyDays = 30;
   String? historyDay;
@@ -164,7 +167,9 @@ class AppState extends ChangeNotifier {
   bool get historyHasMore =>
       _historyCursorStartedAt != null &&
       _historyCursorId != null &&
-      historyTotalCount > historyShownCount;
+      historyTotalCount > historyShownCount &&
+      _historyLoadedPages < maxHistoryLoadedPages &&
+      historyShownCount < maxHistoryLoadedWorks;
   int historySearchFocusTick = 0;
   List<String> knownTopics = const [];
   List<String> knownAgents = const [];
@@ -800,7 +805,7 @@ class AppState extends ChangeNotifier {
     try {
       final trimmedQuery = historyQuery.trim();
       final queryArg = trimmedQuery.isEmpty ? null : trimmedQuery;
-      final pagesToFetch = _historyLoadedPages.clamp(1, 20);
+      final pagesToFetch = _historyLoadedPages.clamp(1, maxHistoryLoadedPages);
       final collected = <Map<String, Object?>>[];
       final seenIds = <String>{};
       String? cursorStartedAt;
@@ -894,7 +899,9 @@ class AppState extends ChangeNotifier {
     if (s == null ||
         beforeStartedAt == null ||
         beforeId == null ||
-        !historyHasMore) {
+        !historyHasMore ||
+        _historyLoadedPages >= maxHistoryLoadedPages ||
+        historyShownCount >= maxHistoryLoadedWorks) {
       return;
     }
     try {
@@ -929,7 +936,9 @@ class AppState extends ChangeNotifier {
       }
       _historyWorks = <Map<String, Object?>>[..._historyWorks, ...added];
       _historyLoadedPages++;
-      if (rows.length < maxListWorks) {
+      if (rows.length < maxListWorks ||
+          _historyLoadedPages >= maxHistoryLoadedPages ||
+          _historyWorks.length >= maxHistoryLoadedWorks) {
         _historyCursorStartedAt = null;
         _historyCursorId = null;
       } else {
@@ -1594,10 +1603,17 @@ class AppState extends ChangeNotifier {
   }
 
   /// Switch to the History page filtered to an exact local day (`YYYY-MM-DD`).
-  void openHistoryForDay(String day) {
+  ///
+  /// Clears unrelated prior History filters (topic/agent/search) and carries
+  /// over [group] when drilling down from Stats.
+  void openHistoryForDay(String day, {String? group}) {
     final clean = day.trim();
     if (clean.isEmpty) return;
     historyDay = clean;
+    historyTopic = null;
+    historyAgent = null;
+    historyQuery = '';
+    historyGroup = (group == null || group.isEmpty) ? null : group;
     tab = MonitorTab.history;
     if (persistUiPrefs) {
       AppUiPrefs.update((p) => p['last_tab'] = MonitorTab.history.name, _environment);

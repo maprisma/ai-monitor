@@ -27,7 +27,21 @@ class _HistoryPageState extends State<HistoryPage> {
     text: widget.state.historyQuery,
   );
   final FocusNode _searchFocus = FocusNode();
+  final Map<String, GlobalKey<_DayHistorySectionState>> _sectionKeys =
+      <String, GlobalKey<_DayHistorySectionState>>{};
   int _lastFocusTick = 0;
+
+  void _focusWorkAcrossDays(String workId) {
+    for (final entry in widget.state.historyDaysData) {
+      final d = (entry['day'] ?? '').toString();
+      final works = (entry['works'] as List? ?? const [])
+          .cast<Map<String, Object?>>();
+      if (works.any((w) => w['id']?.toString() == workId)) {
+        _sectionKeys[d]?.currentState?.revealAndHighlight(workId);
+        return;
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -366,12 +380,22 @@ class _HistoryPageState extends State<HistoryPage> {
                 )
               else
                 for (final dayEntry in days) ...[
-                  _DayHistorySection(
-                    key: ValueKey('day-${dayEntry['day']}'),
-                    dayEntry: dayEntry,
-                    nowMs: state.nowMs,
-                    wide: wide,
-                    state: state,
+                  Builder(
+                    builder: (context) {
+                      final dayKeyStr = (dayEntry['day'] ?? '').toString();
+                      final secKey = _sectionKeys.putIfAbsent(
+                        dayKeyStr,
+                        GlobalKey<_DayHistorySectionState>.new,
+                      );
+                      return _DayHistorySection(
+                        key: secKey,
+                        dayEntry: dayEntry,
+                        nowMs: state.nowMs,
+                        wide: wide,
+                        state: state,
+                        onJumpToWork: _focusWorkAcrossDays,
+                      );
+                    },
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -391,6 +415,21 @@ class _HistoryPageState extends State<HistoryPage> {
                         ),
                       ),
                     ),
+                  )
+                else if (state.historyTruncated)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      i18n.tr('historyTruncatedCount', [
+                        state.historyShownCount,
+                        state.historyTotalCount,
+                      ]),
+                      key: const ValueKey('history-cap-reached'),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
             ],
           ),
@@ -407,12 +446,14 @@ class _DayHistorySection extends StatefulWidget {
     required this.nowMs,
     required this.wide,
     required this.state,
+    this.onJumpToWork,
   });
 
   final Map<String, Object?> dayEntry;
   final int nowMs;
   final bool wide;
   final AppState state;
+  final void Function(String workId)? onJumpToWork;
 
   @override
   State<_DayHistorySection> createState() => _DayHistorySectionState();
@@ -452,13 +493,12 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
     return parts.join(' · ');
   }
 
-  void _focusWork(
-    Map<String, Object?> work,
-    String day,
-    List<TopicWorkCluster> clusters,
-  ) {
-    final workId = work['id']?.toString();
-    if (workId == null || workId.isEmpty) return;
+  /// Expand any enclosing cluster and scroll to [workId] in this day section.
+  void revealAndHighlight(String workId) {
+    final day = (widget.dayEntry['day'] ?? '').toString();
+    final works = (widget.dayEntry['works'] as List? ?? const [])
+        .cast<Map<String, Object?>>();
+    final clusters = groupWorksByTopicCluster(works);
     setState(() {
       _highlightedWorkId = workId;
       for (final c in clusters) {
@@ -480,6 +520,121 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
         );
       }
     });
+  }
+
+  void _focusWork(
+    Map<String, Object?> work,
+    String day,
+    List<TopicWorkCluster> clusters,
+    List<Map<String, Object?>> dayWorks,
+  ) {
+    final workId = work['id']?.toString();
+    if (workId == null || workId.isEmpty) return;
+    if (dayWorks.any((w) => w['id']?.toString() == workId)) {
+      revealAndHighlight(workId);
+    } else {
+      widget.onJumpToWork?.call(workId);
+    }
+  }
+
+  List<double> _localTickFractions(String day) {
+    final parts = day.split('-');
+    if (parts.length != 3) return const [0.25, 0.5, 0.75];
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return const [0.25, 0.5, 0.75];
+    final start = DateTime(y, m, d).millisecondsSinceEpoch;
+    final end = DateTime(y, m, d + 1).millisecondsSinceEpoch;
+    final span = end - start;
+    if (span <= 0) return const [0.25, 0.5, 0.75];
+    return [
+      for (final hour in const [6, 12, 18])
+        ((DateTime(y, m, d, hour).millisecondsSinceEpoch - start) / span)
+            .clamp(0.0, 1.0),
+    ];
+  }
+
+  Rect _blockRect(DayTimelineBlock blk, double totalW, double timelineHeight) {
+    final laneH = timelineHeight / blk.lanes;
+    final top = blk.lane * laneH + 1;
+    final h = (laneH - 2).clamp(6.0, timelineHeight);
+    final rawW = (blk.to - blk.from) * totalW;
+    final w = math.max(8.0, rawW).clamp(0.0, totalW).toDouble();
+    final rawLeft = blk.from * totalW;
+    final left = rawLeft.clamp(0.0, math.max(0.0, totalW - w)).toDouble();
+    return Rect.fromLTWH(left, top, w, h);
+  }
+
+  Future<void> _handleBlockTap(
+    DayTimelineBlock tapped,
+    List<DayTimelineBlock> blocks,
+    double totalW,
+    double timelineHeight,
+    String day,
+    List<TopicWorkCluster> clusters,
+    List<Map<String, Object?>> dayWorks,
+    AiMonitorI18n i18n,
+  ) async {
+    final tappedRect = _blockRect(tapped, totalW, timelineHeight);
+    final overlapping = blocks
+        .where((b) => _blockRect(b, totalW, timelineHeight).overlaps(tappedRect))
+        .toList();
+    if (overlapping.length <= 1) {
+      _focusWork(tapped.work, day, clusters, dayWorks);
+      return;
+    }
+    final picked = await showDialog<DayTimelineBlock>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('timeline-overlap-chooser'),
+        title: Text(i18n.tr('taskSpansLabel')),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final blk in overlapping)
+                  ListTile(
+                    dense: true,
+                    key: ValueKey('timeline-choice-${blk.work['id']}'),
+                    leading: Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: Color(blk.colorValue),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    title: Text(
+                      (blk.work['title'] ?? '').toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      _blockTooltip(blk, i18n),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => Navigator.of(ctx).pop(blk),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(i18n.tr('closeCard')),
+          ),
+        ],
+      ),
+    );
+    if (picked != null && mounted) {
+      _focusWork(picked.work, day, clusters, dayWorks);
+    }
   }
 
   Widget _card(Map<String, Object?> w) {
@@ -679,6 +834,7 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
           child: LayoutBuilder(
             builder: (context, box) {
               final totalW = box.maxWidth;
+              final tickFractions = _localTickFractions(day);
               return Stack(
                 children: [
                   Positioned.fill(
@@ -689,6 +845,7 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
                         tickColor: scheme.outlineVariant.withValues(alpha: 0.45),
                         highlightColor: scheme.primary,
                         highlightedWorkId: _highlightedWorkId,
+                        tickFractions: tickFractions,
                       ),
                     ),
                   ),
@@ -696,19 +853,13 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
                     for (final blk in blocks)
                       Builder(
                         builder: (context) {
-                          final laneH = timelineHeight / blk.lanes;
-                          final top = blk.lane * laneH + 1;
-                          final h = (laneH - 2).clamp(6.0, timelineHeight);
-                          final rawW = (blk.to - blk.from) * totalW;
-                          final w = math.max(8.0, rawW).clamp(0.0, totalW);
-                          final rawLeft = blk.from * totalW;
-                          final left = rawLeft.clamp(0.0, math.max(0.0, totalW - w)).toDouble();
+                          final rect = _blockRect(blk, totalW, timelineHeight);
                           final workId = (blk.work['id'] ?? '').toString();
                           return Positioned(
-                            left: left,
-                            top: top,
-                            width: w.toDouble(),
-                            height: h,
+                            left: rect.left,
+                            top: rect.top,
+                            width: rect.width,
+                            height: rect.height,
                             child: Tooltip(
                               message: _blockTooltip(blk, i18n),
                               child: Material(
@@ -716,7 +867,16 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
                                 child: InkWell(
                                   key: ValueKey('timeline-block-$day-$workId'),
                                   borderRadius: BorderRadius.circular(4),
-                                  onTap: () => _focusWork(blk.work, day, clusters),
+                                  onTap: () => _handleBlockTap(
+                                    blk,
+                                    blocks,
+                                    totalW,
+                                    timelineHeight,
+                                    day,
+                                    clusters,
+                                    works,
+                                    i18n,
+                                  ),
                                 ),
                               ),
                             ),
@@ -907,6 +1067,7 @@ class _TimelinePainter extends CustomPainter {
     required this.tickColor,
     required this.highlightColor,
     this.highlightedWorkId,
+    this.tickFractions = const [0.25, 0.5, 0.75],
   });
 
   final List<DayTimelineBlock> blocks;
@@ -914,6 +1075,7 @@ class _TimelinePainter extends CustomPainter {
   final Color tickColor;
   final Color highlightColor;
   final String? highlightedWorkId;
+  final List<double> tickFractions;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -925,7 +1087,7 @@ class _TimelinePainter extends CustomPainter {
     final tickPaint = Paint()
       ..color = tickColor
       ..strokeWidth = 1;
-    for (final frac in const [0.25, 0.5, 0.75]) {
+    for (final frac in tickFractions) {
       final x = size.width * frac;
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), tickPaint);
     }

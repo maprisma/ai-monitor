@@ -663,5 +663,114 @@ void main() {
       expect(fin['cache_write_tokens'], isNull);
       expect(fin['reasoning_tokens'], isNull);
     });
+
+    test('attachSessionUsage preserves active timer updated_at on running works', () {
+      var nowSec = 1765000000;
+      final timedStore = openStore(
+        dataDir: '${tmp.path}/timed-data',
+        configPath: cfgPath,
+        clock: () => nowSec,
+      );
+      addTearDown(timedStore.close);
+
+      final live = timedStore.start('Running task', agent: 'Pi');
+      final origUpdatedAt = live['updated_at'];
+
+      nowSec += 300; // 5 minutes elapsed
+      final updated = timedStore.attachSessionUsage(
+        sessionKey: 'a' * 64,
+        agent: 'Pi',
+        startSec: nowSec - 300,
+        endSec: nowSec,
+        inputTokens: 1000,
+        outputTokens: 200,
+      );
+      expect(updated, isNotNull);
+      expect(updated!['updated_at'], origUpdatedAt);
+      expect(updated['active_seconds'], 300);
+
+      nowSec += 120; // 7 minutes total elapsed
+      final done = timedStore.finish(workId: live['id'], summary: 'Done.');
+      expect(done['active_seconds'], 420);
+    });
+
+    test('grown pre-v5 session does not attach to a second overlapping empty work', () {
+      final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final start = DateTime.fromMillisecondsSinceEpoch(
+        (nowSec - 300) * 1000,
+        isUtc: true,
+      );
+      // Pre-v5 populated work A (e.g. had 1000 tokens before session grew to 2000).
+      final workA = store.log(
+        'Populated v4 work',
+        'Had earlier token count.',
+        topic: 'Core',
+        durationMinutes: 4,
+        startedAt: start.toIso8601String(),
+        agent: 'Pi',
+        inputTokens: 1000,
+        outputTokens: 200,
+      );
+      final workB = store.log(
+        'Nearby empty work',
+        'Must not steal grown session.',
+        topic: 'Core',
+        durationMinutes: 4,
+        startedAt: start.add(const Duration(seconds: 15)).toIso8601String(),
+        agent: 'Pi',
+      );
+
+      final res = store.attachSessionUsage(
+        sessionKey: 'b' * 64,
+        agent: 'Pi',
+        startSec: nowSec - 290,
+        endSec: nowSec - 60,
+        inputTokens: 2000,
+        outputTokens: 400,
+      );
+      expect(res, isNull);
+      expect(store.get(workA['id'])!['input_tokens'], 1000);
+      expect(store.get(workB['id'])!['input_tokens'], isNull);
+    });
+
+    test('cache-only recordExternalUsage updates existing work and does not duplicate on replay', () {
+      final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final start = DateTime.fromMillisecondsSinceEpoch(
+        (nowSec - 200) * 1000,
+        isUtc: true,
+      );
+      final existing = store.log(
+        'Existing Pi task',
+        'Done.',
+        topic: 'Core',
+        durationMinutes: 3,
+        startedAt: start.toIso8601String(),
+        agent: 'Pi',
+      );
+
+      final first = store.recordExternalUsage(
+        agent: 'Pi',
+        title: 'Existing Pi task',
+        startSec: nowSec - 180,
+        endSec: nowSec - 20,
+        cacheReadTokens: 3500,
+      );
+      expect(first['matched'], isTrue);
+      expect(first['created'], isFalse);
+      expect((first['work'] as Map)['id'], existing['id']);
+      expect(store.get(existing['id'])!['cache_read_tokens'], 3500);
+
+      // Replay with exact same cache_read_tokens must NOT create a duplicate work!
+      final replay = store.recordExternalUsage(
+        agent: 'Pi',
+        title: 'Existing Pi task',
+        startSec: nowSec - 180,
+        endSec: nowSec - 20,
+        cacheReadTokens: 3500,
+      );
+      expect(replay['matched'], isTrue);
+      expect(replay['created'], isFalse);
+      expect(store.countWorks(days: 7), 1);
+    });
   });
 }

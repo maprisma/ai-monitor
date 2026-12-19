@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
@@ -461,7 +462,24 @@ ImpactRange _requireRange(
   return ImpactRange(low: low, mid: mid, high: high);
 }
 
-/// Produce plain-text diff lines comparing [current] and [candidate].
+String _fmtExact(double v) {
+  final rounded = double.parse(v.toStringAsFixed(6));
+  if (rounded == 0) return '0';
+  final s = rounded.toStringAsFixed(6);
+  return s.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+String _fmtRangeExact(ImpactRange r) =>
+    '${_fmtExact(r.low)} / ${_fmtExact(r.mid)} / ${_fmtExact(r.high)}';
+
+bool _sameRange(ImpactRange a, ImpactRange b) =>
+    ImpactRange._round(a.low) == ImpactRange._round(b.low) &&
+    ImpactRange._round(a.mid) == ImpactRange._round(b.mid) &&
+    ImpactRange._round(a.high) == ImpactRange._round(b.high);
+
+double _roundWeight(double w) => double.parse(w.toStringAsFixed(4));
+
+/// Produce plain-text diff lines comparing exact persisted values of [current] and [candidate].
 List<String> diffImpactFactors(
   ImpactFactorTable current,
   ImpactFactorTable candidate,
@@ -473,30 +491,28 @@ List<String> diffImpactFactors(
   if (current.updatedAt != candidate.updatedAt) {
     lines.add('updated_at: ${current.updatedAt} -> ${candidate.updatedAt}');
   }
-  if (current.energyWhPer1k.formatCompact() !=
-      candidate.energyWhPer1k.formatCompact()) {
+  if (!_sameRange(current.energyWhPer1k, candidate.energyWhPer1k)) {
     lines.add(
-      'energy (Wh/1k): ${current.energyWhPer1k.formatCompact()} -> '
-      '${candidate.energyWhPer1k.formatCompact()}',
+      'energy (Wh/1k): ${_fmtRangeExact(current.energyWhPer1k)} -> '
+      '${_fmtRangeExact(candidate.energyWhPer1k)}',
     );
   }
-  if (current.directWaterMlPer1k.formatCompact() !=
-      candidate.directWaterMlPer1k.formatCompact()) {
+  if (!_sameRange(current.directWaterMlPer1k, candidate.directWaterMlPer1k)) {
     lines.add(
-      'direct water (mL/1k): ${current.directWaterMlPer1k.formatCompact()} -> '
-      '${candidate.directWaterMlPer1k.formatCompact()}',
+      'direct water (mL/1k): ${_fmtRangeExact(current.directWaterMlPer1k)} -> '
+      '${_fmtRangeExact(candidate.directWaterMlPer1k)}',
     );
   }
-  if (current.indirectWaterMlPer1k.formatCompact() !=
-      candidate.indirectWaterMlPer1k.formatCompact()) {
+  if (!_sameRange(current.indirectWaterMlPer1k, candidate.indirectWaterMlPer1k)) {
     lines.add(
-      'indirect water (mL/1k): ${current.indirectWaterMlPer1k.formatCompact()} -> '
-      '${candidate.indirectWaterMlPer1k.formatCompact()}',
+      'indirect water (mL/1k): ${_fmtRangeExact(current.indirectWaterMlPer1k)} -> '
+      '${_fmtRangeExact(candidate.indirectWaterMlPer1k)}',
     );
   }
-  if (current.cacheReadWeight != candidate.cacheReadWeight) {
+  if (_roundWeight(current.cacheReadWeight) != _roundWeight(candidate.cacheReadWeight)) {
     lines.add(
-      'cache_read_weight: ${current.cacheReadWeight} -> ${candidate.cacheReadWeight}',
+      'cache_read_weight: ${_fmtExact(_roundWeight(current.cacheReadWeight))} -> '
+      '${_fmtExact(_roundWeight(candidate.cacheReadWeight))}',
     );
   }
   if (current.workloadBasis != candidate.workloadBasis) {
@@ -523,6 +539,16 @@ List<String> diffImpactFactors(
   return lines;
 }
 
+ImpactFactorTable _decodeTableBytes(Uint8List bytes) {
+  final String text;
+  try {
+    text = utf8.decode(bytes);
+  } on FormatException catch (e) {
+    throw ImpactFactorError('Invalid UTF-8 in factor table: ${e.message}');
+  }
+  return parseImpactFactorJson(text);
+}
+
 ImpactFactorTable? _readSafeTableFile(String path, {required int uid}) {
   final info = fileIdentity(path, noFollow: true);
   if (info == null) return null;
@@ -539,12 +565,12 @@ ImpactFactorTable? _readSafeTableFile(String path, {required int uid}) {
     path,
     maxBytes: impactFactorsMaxBytes,
     follow: false,
-    requireOwner: false,
+    requireOwner: uid == fileOwnerUid,
   );
   if (bytes == null) {
     throw ImpactFactorError('Could not read $path safely.');
   }
-  return parseImpactFactorJson(utf8.decode(bytes));
+  return _decodeTableBytes(bytes);
 }
 
 /// Read the active impact factor table, falling back safely to built-in defaults
@@ -671,12 +697,12 @@ ImpactFactorTable loadImpactFactorFileForImport(
     trimmed,
     maxBytes: impactFactorsMaxBytes,
     follow: false,
-    requireOwner: false,
+    requireOwner: uid == fileOwnerUid,
   );
   if (bytes == null) {
     throw ImpactFactorError('Could not read file: $trimmed');
   }
-  return parseImpactFactorJson(utf8.decode(bytes));
+  return _decodeTableBytes(bytes);
 }
 
 String _ensureSafeConfigDir(String dir, int uid) {
@@ -703,34 +729,55 @@ String _ensureSafeConfigDir(String dir, int uid) {
 
 /// Atomically persist [next] as `impact_factors.json` (`0600`), backing up the
 /// previously active table to `impact_factors.prev.json` for rollback.
+///
+/// Reapplying an identical table is a no-op so the existing rollback point is
+/// preserved. Writes are serialized via `impact_factors.lock`, and `prev` is
+/// promoted only after `active` succeeds so a failed Apply never destroys the
+/// previous backup.
 ImpactFactorTable applyImpactFactors(
   ImpactFactorTable next, {
   String? configDir,
   Map<String, String>? environment,
   int? expectedUid,
+  void Function()? beforeActiveWriteForTest,
 }) {
   final uid = expectedUid ?? fileOwnerUid;
   final dir = _ensureSafeConfigDir(
     configDir ?? p.dirname(defaultConfigPath(environment: environment)),
     uid,
   );
-  final current = readImpactFactors(
-    configDir: dir,
-    environment: environment,
-    expectedUid: uid,
-  ).table;
-
-  final prevPath = p.join(dir, impactFactorsPrevFileName);
-  final activePath = p.join(dir, impactFactorsFileName);
+  final lockPath = p.join(dir, 'impact_factors.lock');
   try {
-    atomicPrivateWrite(prevPath, current.toPrettyJson(), privateFolder: true);
-    atomicPrivateWrite(activePath, next.toPrettyJson(), privateFolder: true);
+    return withFileLock(lockPath, () {
+      final current = readImpactFactors(
+        configDir: dir,
+        environment: environment,
+        expectedUid: uid,
+      ).table;
+      if (diffImpactFactors(current, next).isEmpty) {
+        return current;
+      }
+
+      final prevPath = p.join(dir, impactFactorsPrevFileName);
+      final activePath = p.join(dir, impactFactorsFileName);
+      try {
+        beforeActiveWriteForTest?.call();
+        atomicPrivateWrite(activePath, next.toPrettyJson(), privateFolder: true);
+        atomicPrivateWrite(prevPath, current.toPrettyJson(), privateFolder: true);
+      } on FileSystemException catch (e) {
+        throw ImpactFactorError(
+          'Could not save factor table: ${e.osError?.message ?? e.message}',
+        );
+      }
+      return next;
+    });
+  } on ImpactFactorError {
+    rethrow;
   } on FileSystemException catch (e) {
     throw ImpactFactorError(
-      'Could not save factor table: ${e.osError?.message ?? e.message}',
+      'Could not lock factor table: ${e.osError?.message ?? e.message}',
     );
   }
-  return next;
 }
 
 /// Restore `impact_factors.prev.json` into `impact_factors.json` and remove the backup.
@@ -744,21 +791,32 @@ ImpactFactorTable rollbackImpactFactors({
     configDir ?? p.dirname(defaultConfigPath(environment: environment)),
     uid,
   );
-  final prevPath = p.join(dir, impactFactorsPrevFileName);
-  final activePath = p.join(dir, impactFactorsFileName);
-  final prev = _readSafeTableFile(prevPath, uid: uid);
-  if (prev == null) {
-    throw ImpactFactorError('No previous factor table is available to restore.');
-  }
+  final lockPath = p.join(dir, 'impact_factors.lock');
   try {
-    atomicPrivateWrite(activePath, prev.toPrettyJson(), privateFolder: true);
-    File(prevPath).deleteSync();
+    return withFileLock(lockPath, () {
+      final prevPath = p.join(dir, impactFactorsPrevFileName);
+      final activePath = p.join(dir, impactFactorsFileName);
+      final prev = _readSafeTableFile(prevPath, uid: uid);
+      if (prev == null) {
+        throw ImpactFactorError('No previous factor table is available to restore.');
+      }
+      try {
+        atomicPrivateWrite(activePath, prev.toPrettyJson(), privateFolder: true);
+        File(prevPath).deleteSync();
+      } on FileSystemException catch (e) {
+        throw ImpactFactorError(
+          'Could not roll back factor table: ${e.osError?.message ?? e.message}',
+        );
+      }
+      return prev;
+    });
+  } on ImpactFactorError {
+    rethrow;
   } on FileSystemException catch (e) {
     throw ImpactFactorError(
-      'Could not roll back factor table: ${e.osError?.message ?? e.message}',
+      'Could not lock factor table: ${e.osError?.message ?? e.message}',
     );
   }
-  return prev;
 }
 
 /// Remove custom `impact_factors.json` (saving it to `impact_factors.prev.json`)
@@ -773,27 +831,38 @@ ImpactFactorTable resetImpactFactors({
     configDir ?? p.dirname(defaultConfigPath(environment: environment)),
     uid,
   );
-  final activePath = p.join(dir, impactFactorsFileName);
-  final prevPath = p.join(dir, impactFactorsPrevFileName);
-  final snap = readImpactFactors(
-    configDir: dir,
-    environment: environment,
-    expectedUid: uid,
-  );
+  final lockPath = p.join(dir, 'impact_factors.lock');
   try {
-    if (snap.isCustom) {
-      atomicPrivateWrite(prevPath, snap.table.toPrettyJson(), privateFolder: true);
-    }
-    final activeFile = File(activePath);
-    if (activeFile.existsSync()) {
-      activeFile.deleteSync();
-    }
+    return withFileLock(lockPath, () {
+      final activePath = p.join(dir, impactFactorsFileName);
+      final prevPath = p.join(dir, impactFactorsPrevFileName);
+      final snap = readImpactFactors(
+        configDir: dir,
+        environment: environment,
+        expectedUid: uid,
+      );
+      try {
+        if (snap.isCustom) {
+          atomicPrivateWrite(prevPath, snap.table.toPrettyJson(), privateFolder: true);
+        }
+        final activeFile = File(activePath);
+        if (activeFile.existsSync()) {
+          activeFile.deleteSync();
+        }
+      } on FileSystemException catch (e) {
+        throw ImpactFactorError(
+          'Could not reset factor table: ${e.osError?.message ?? e.message}',
+        );
+      }
+      return defaultImpactFactorTable();
+    });
+  } on ImpactFactorError {
+    rethrow;
   } on FileSystemException catch (e) {
     throw ImpactFactorError(
-      'Could not reset factor table: ${e.osError?.message ?? e.message}',
+      'Could not lock factor table: ${e.osError?.message ?? e.message}',
     );
   }
-  return defaultImpactFactorTable();
 }
 
 /// Estimate datacenter energy and direct/indirect water scenario ranges from

@@ -18,6 +18,15 @@ Future<void> openImpactSourcesDialog(
         final i18n = state.i18n;
         final scheme = Theme.of(context).colorScheme;
         final factors = state.impactFactors;
+        final devActive = state.isDeveloperMode;
+
+        if (!devActive) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted && Navigator.of(ctx).canPop()) {
+              Navigator.of(ctx).pop();
+            }
+          });
+        }
 
         return AlertDialog(
           title: Row(
@@ -206,30 +215,40 @@ Future<void> openImpactSourcesDialog(
                 ),
                 FilledButton.tonalIcon(
                   key: const ValueKey('impact-open-import'),
-                  onPressed: () => openImpactImportDialog(context, state),
+                  onPressed: devActive
+                      ? () => openImpactImportDialog(context, state)
+                      : null,
                   icon: const Icon(Icons.upload_file, size: 16),
                   label: Text(i18n.tr('impactUpdateBtn')),
                 ),
                 if (state.impactFactorsCanRollback)
                   OutlinedButton(
                     key: const ValueKey('impact-rollback-btn'),
-                    onPressed: () {
-                      final ok = state.rollbackImpactFactorTable();
-                      if (ok && context.mounted && state.impactMessage != null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(state.impactMessage!),
-                            duration: const Duration(seconds: 3),
-                          ),
-                        );
-                      }
-                    },
+                    onPressed: !devActive
+                        ? null
+                        : () {
+                            if (!state.isDeveloperMode) return;
+                            final ok = state.rollbackImpactFactorTable();
+                            if (ok && context.mounted && state.impactMessage != null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(state.impactMessage!),
+                                  duration: const Duration(seconds: 3),
+                                ),
+                              );
+                            }
+                          },
                     child: Text(i18n.tr('impactRollbackBtn')),
                   ),
                 if (state.impactFactorsCustom)
                   TextButton(
                     key: const ValueKey('impact-reset-btn'),
-                    onPressed: state.resetImpactFactorTable,
+                    onPressed: !devActive
+                        ? null
+                        : () {
+                            if (!state.isDeveloperMode) return;
+                            state.resetImpactFactorTable();
+                          },
                     child: Text(i18n.tr('impactResetBtn')),
                   ),
                 TextButton(
@@ -255,12 +274,13 @@ class _FactorRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 2,
+        alignment: WrapAlignment.spaceBetween,
         children: [
-          Expanded(
-            child: Text(label, style: Theme.of(context).textTheme.bodySmall),
-          ),
+          Text(label, style: Theme.of(context).textTheme.bodySmall),
           Text(
             value,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -346,10 +366,21 @@ class _ImpactImportDialogState extends State<_ImpactImportDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final i18n = widget.state.i18n;
-    final scheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: widget.state,
+      builder: (context, _) {
+        final devActive = widget.state.isDeveloperMode;
+        if (!devActive) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+          });
+        }
+        final i18n = widget.state.i18n;
+        final scheme = Theme.of(context).colorScheme;
 
-    return AlertDialog(
+        return AlertDialog(
       title: Text(i18n.tr('impactImportTitle')),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560, maxHeight: 500),
@@ -473,9 +504,10 @@ class _ImpactImportDialogState extends State<_ImpactImportDialog> {
         ),
         FilledButton(
           key: const ValueKey('impact-apply-btn'),
-          onPressed: _candidate == null
+          onPressed: !devActive || _candidate == null || (_diff?.isEmpty ?? true)
               ? null
               : () {
+                  if (!widget.state.isDeveloperMode) return;
                   final ok = widget.state.applyImpactFactorTable(_candidate!);
                   if (ok && context.mounted) {
                     Navigator.of(context).pop();
@@ -494,6 +526,8 @@ class _ImpactImportDialogState extends State<_ImpactImportDialog> {
           child: Text(i18n.tr('impactApplyBtn')),
         ),
       ],
+    );
+      },
     );
   }
 }

@@ -282,12 +282,12 @@ List<DayTimelineBlock> computeDayBlocks(
     if (bMs < start || aMs >= end || (aMs < start && bMs <= start)) continue;
     final fromMs = math.max(start, aMs);
     final toMs = math.min(end, bMs);
-    final f = (fromMs - start) / span;
-    final t = math.min(1.0, math.max(f + 0.004, (toMs - start) / span));
+    final rawFrom = (fromMs - start) / span;
+    final rawTo = math.min(1.0, (toMs - start) / span);
     out.add(
       DayTimelineBlock(
-        from: f,
-        to: t,
+        from: rawFrom,
+        to: rawTo,
         colorValue: agentColorValue(w['agent']),
         work: w,
         fromMs: fromMs,

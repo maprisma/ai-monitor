@@ -174,5 +174,64 @@ void main() {
       File(cfgPath).writeAsStringSync('{broken');
       expect(impactEstimatesEnabled(configPath: cfgPath), isFalse);
     });
+
+    test('invalid UTF-8 in active, backup, and import files fails gracefully without FormatException', () {
+      Directory(cfgDir).createSync(recursive: true);
+      final activePath = p.join(cfgDir, impactFactorsFileName);
+      final prevPath = p.join(cfgDir, impactFactorsPrevFileName);
+      final badBytes = <int>[0xff, 0xfe, 0x80, 0x81];
+
+      // Invalid UTF-8 in active table -> fallback to built-in default with problem.
+      File(activePath).writeAsBytesSync(badBytes);
+      chmodPath(activePath, 0x180);
+      final badActive = readImpactFactors(configDir: cfgDir);
+      expect(badActive.isCustom, isFalse);
+      expect(badActive.problem, contains('UTF-8'));
+
+      // Invalid UTF-8 in backup file while active is valid -> does NOT throw.
+      applyImpactFactors(defaultImpactFactorTable(), configDir: cfgDir);
+      File(prevPath).writeAsBytesSync(badBytes);
+      chmodPath(prevPath, 0x180);
+      File(activePath).writeAsStringSync(defaultImpactFactorTable().toPrettyJson());
+      chmodPath(activePath, 0x180);
+      final badPrev = readImpactFactors(configDir: cfgDir);
+      expect(badPrev.isCustom, isTrue);
+      expect(badPrev.canRollback, isFalse);
+
+      // Invalid UTF-8 in import file -> throws ImpactFactorError.
+      final impPath = p.join(tmp.path, 'bad-utf8.json');
+      File(impPath).writeAsBytesSync(badBytes);
+      chmodPath(impPath, 0x180);
+      expect(() => loadImpactFactorFileForImport(impPath), throwsA(isA<ImpactFactorError>()));
+    });
+
+    test('precision diff detects sub-percent changes, identical apply is a no-op, failed apply keeps backup', () {
+      final a = defaultImpactFactorTable();
+      final bJson = a.toJson()
+        ..['version'] = '2026.12-b'
+        ..['energy_wh_per_1k_tokens'] = {'low': 0.304, 'mid': 1.001, 'high': 2.5};
+      final b = parseImpactFactorJson(jsonEncode(bJson));
+
+      final diff = diffImpactFactors(a, b);
+      expect(diff.any((l) => l.contains('0.304') && l.contains('1.001')), isTrue);
+
+      applyImpactFactors(b, configDir: cfgDir);
+      // Reapplying identical table b must NOT overwrite prev backup (a).
+      applyImpactFactors(b, configDir: cfgDir);
+      final cJson = b.toJson()..['version'] = '2026.12-c';
+      final c = parseImpactFactorJson(jsonEncode(cJson));
+      // Simulated failure before active write leaves prev (a) and active (b) intact.
+      expect(
+        () => applyImpactFactors(
+          c,
+          configDir: cfgDir,
+          beforeActiveWriteForTest: () => throw const FileSystemException('disk full'),
+        ),
+        throwsA(isA<ImpactFactorError>()),
+      );
+      expect(readImpactFactors(configDir: cfgDir).table.version, '2026.12-b');
+      final rolledBack = rollbackImpactFactors(configDir: cfgDir);
+      expect(rolledBack.version, '2026.12-default');
+    });
   });
 }
