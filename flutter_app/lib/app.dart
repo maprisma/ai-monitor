@@ -471,6 +471,72 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
           };
         }
 
+        final screenWidth = MediaQuery.sizeOf(context).width;
+        final narrowHeader = screenWidth < 760;
+        final statusDot = Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: s.isReceivingData ? runningGreen : scheme.outlineVariant,
+          ),
+        );
+        final tabButton = SegmentedButton<MonitorTab>(
+          showSelectedIcon: false,
+          style: ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            padding: narrowHeader
+                ? const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8))
+                : null,
+          ),
+          segments: [
+            ButtonSegment(value: MonitorTab.map, label: Text(i18n.tr('tabMap'))),
+            ButtonSegment(value: MonitorTab.today, label: Text(i18n.tr('tabToday'))),
+            ButtonSegment(value: MonitorTab.history, label: Text(i18n.tr('tabHistory'))),
+            ButtonSegment(value: MonitorTab.stats, label: Text(i18n.tr('tabStats'))),
+            ButtonSegment(value: MonitorTab.analyze, label: Text(i18n.tr('tabAnalyze'))),
+          ],
+          selected: {s.tab},
+          onSelectionChanged: (sel) => s.setTab(sel.first),
+        );
+        final actionButtons = <Widget>[
+          if (widget.updater != null) ...[
+            UpdateHeaderButton(
+              updater: widget.updater!,
+              onOpenSettings: s.openSettings,
+              language: i18n.effectiveLanguage,
+            ),
+            const SizedBox(width: 4),
+          ],
+          IconButton(
+            key: const ValueKey('shell-quick-note-btn'),
+            tooltip: '${i18n.tr('quickLogBtn')} (n)',
+            onPressed: () => openQuickNoteDialog(context, s),
+            icon: const Icon(Icons.note_add_outlined, size: 18),
+          ),
+          IconButton(
+            tooltip: i18n.tr('refresh'),
+            onPressed: s.refreshAll,
+            icon: const Icon(Icons.refresh, size: 18),
+          ),
+          IconButton(
+            tooltip: i18n.tr('help'),
+            onPressed: s.helpOpen ? s.goBack : s.openHelp,
+            icon: Icon(
+              s.helpOpen ? Icons.info : Icons.info_outline,
+              size: 18,
+            ),
+          ),
+          IconButton(
+            tooltip: i18n.tr('settings'),
+            onPressed: s.settingsOpen ? s.goBack : s.openSettings,
+            icon: Icon(
+              s.settingsOpen ? Icons.settings : Icons.settings_outlined,
+              size: 18,
+            ),
+          ),
+        ];
+
         return Focus(
           focusNode: _keyFocus,
           autofocus: true,
@@ -482,86 +548,59 @@ class _AiMonitorShellState extends State<AiMonitorShell> {
                   color: scheme.surfaceContainerLow,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: s.liveWorks.isNotEmpty
-                                ? runningGreen
-                                : scheme.outlineVariant,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (MediaQuery.sizeOf(context).width >= 680) ...[
-                          Text(
-                            appDisplayName,
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                        ],
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SegmentedButton<MonitorTab>(
-                              showSelectedIcon: false,
-                              style: const ButtonStyle(
-                                visualDensity: VisualDensity.compact,
+                    child: narrowHeader
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  statusDot,
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      appDisplayName,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  ...actionButtons,
+                                ],
                               ),
-                              segments: [
-                                ButtonSegment(value: MonitorTab.map, label: Text(i18n.tr('tabMap'))),
-                                ButtonSegment(value: MonitorTab.today, label: Text(i18n.tr('tabToday'))),
-                                ButtonSegment(value: MonitorTab.history, label: Text(i18n.tr('tabHistory'))),
-                                ButtonSegment(value: MonitorTab.stats, label: Text(i18n.tr('tabStats'))),
-                                ButtonSegment(value: MonitorTab.analyze, label: Text(i18n.tr('tabAnalyze'))),
-                              ],
-                              selected: {s.tab},
-                              onSelectionChanged: (sel) => s.setTab(sel.first),
-                            ),
+                              const SizedBox(height: 6),
+                              SizedBox(
+                                key: const ValueKey('narrow-nav-row'),
+                                width: double.infinity,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: tabButton,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              statusDot,
+                              const SizedBox(width: 8),
+                              Text(
+                                appDisplayName,
+                                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: tabButton,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ...actionButtons,
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (widget.updater != null) ...[
-                          UpdateHeaderButton(
-                            updater: widget.updater!,
-                            onOpenSettings: s.openSettings,
-                            language: i18n.effectiveLanguage,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        IconButton(
-                          key: const ValueKey('shell-quick-note-btn'),
-                          tooltip: '${i18n.tr('quickLogBtn')} (n)',
-                          onPressed: () => openQuickNoteDialog(context, s),
-                          icon: const Icon(Icons.note_add_outlined, size: 18),
-                        ),
-                        IconButton(
-                          tooltip: i18n.tr('refresh'),
-                          onPressed: s.refreshAll,
-                          icon: const Icon(Icons.refresh, size: 18),
-                        ),
-                        IconButton(
-                          tooltip: i18n.tr('help'),
-                          onPressed: s.helpOpen ? s.goBack : s.openHelp,
-                          icon: Icon(
-                            s.helpOpen ? Icons.info : Icons.info_outline,
-                            size: 18,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: i18n.tr('settings'),
-                          onPressed: s.settingsOpen ? s.goBack : s.openSettings,
-                          icon: Icon(
-                            s.settingsOpen ? Icons.settings : Icons.settings_outlined,
-                            size: 18,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
                 const Divider(height: 1),

@@ -397,7 +397,10 @@ void main() {
     checkStore.close();
 
     // Confirm deletes the older task and saves retention_days=30.
-    await tester.tap(find.byKey(const ValueKey('confirm-retention-btn')));
+    final confirmBtn = find.byKey(const ValueKey('confirm-retention-btn'));
+    await tester.ensureVisible(confirmBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmBtn);
     await tester.pumpAndSettle();
     expect(state.confirmRetention, isFalse);
     expect(state.retentionDays, 30);

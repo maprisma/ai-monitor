@@ -192,6 +192,26 @@ class AiMonitorI18n {
     'quickLogFutureTime': 'End time cannot be in the future.',
     'quickLogOutOfRetention':
         'End time is older than your Keep history setting ({0} days).',
+    'settingsAnchorGeneral': 'General',
+    'settingsAnchorPrivacy': 'Privacy & collection',
+    'settingsAnchorTopics': 'Topics & groups',
+    'settingsAnchorUpdates': 'Updates',
+    'topicsSearchHint': 'Filter topics…',
+    'topicsNoMatch': 'No topics match your filter.',
+    'tokenSourceMcpAndLogs': 'MCP + Session logs',
+    'tokenSourceMcpOnly': 'MCP only',
+    'mapActiveStatus': '{0} active',
+    'mapActiveOpenToday': 'View in Today',
+    'agentActiveNow': 'Active now',
+    'mapReceivingData': 'Receiving data',
+    'mapReceivingCount': '{0} receiving',
+    'mapReportingCount': '{0} reporting',
+    'dataJustReceived': 'Just received',
+    'dataAgoMin': '{0}m ago',
+    'dataAgoHour': '{0}h ago',
+    'dataAgoDay': '{0}d ago',
+    'agentLastData': 'Last data: {0} · {1}',
+    'agentNoDataYet': 'No data received from this agent yet.',
   };
 
   /// English plural fallbacks ahead of the next `tools/gen-translations` run.

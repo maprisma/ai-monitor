@@ -150,6 +150,19 @@ const TABLE: &[(&str, [&str; 8])] = &[
             "AI Monitor nie jest dostępny",
         ],
     ),
+    (
+        "Receiving data",
+        [
+            "Receiving data",
+            "Empfängt Daten",
+            "Réception de données",
+            "Recibiendo datos",
+            "Ricezione dati",
+            "A receber dados",
+            "Ontvangt gegevens",
+            "Odbieranie danych",
+        ],
+    ),
 ];
 
 pub fn tr_in(lang_index: usize, english: &str) -> String {

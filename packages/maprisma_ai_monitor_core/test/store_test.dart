@@ -694,5 +694,27 @@ print(json.dumps({"work": w, "counts": counts}))
       expect(store.get(w1['id']), isNotNull);
       expect(store.deleteFinishedWork(w2['id'], confirm: true), isFalse);
     });
+
+    test('agentActivitySummary merges canonical IDs and excludes manual Quick Notes', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      store.log('Manual chat', 'Quick note.', topic: 'Notes', agent: 'Claude Web', client: manualEntryClient);
+      clockNow += 10;
+      store.log('First claude', 'Done.', topic: 'Code', agent: 'claude-code', durationMinutes: 5);
+      clockNow += 10;
+      store.start('Second claude', topic: 'Code', agent: 'Claude Code');
+      clockNow += 10;
+      store.log('Pi work', 'Done.', topic: 'Ops', agent: 'Pi', durationMinutes: 3);
+
+      final summary = store.agentActivitySummary();
+      expect(summary.containsKey('claude-web'), isFalse);
+      expect(summary['claude']!.works, 2);
+      expect(summary['claude']!.hasOpen, isTrue);
+      expect(summary['claude']!.lastTitle, 'Second claude');
+      expect(summary['pi']!.works, 1);
+      expect(summary['pi']!.hasOpen, isFalse);
+      expect(summary['pi']!.lastTitle, 'Pi work');
+    });
   });
 }

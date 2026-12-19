@@ -1002,7 +1002,9 @@ Map<String, Object?> barStatusSnapshot({
           'active': 0,
           'paused': 0,
           'done_today': 0,
+          'receiving': 0,
           'live': const <Map<String, Object?>>[],
+          'recent': const <Map<String, Object?>>[],
         };
       }
       return const <String, Object?>{'ok': false};
@@ -1016,11 +1018,13 @@ Map<String, Object?> barStatusSnapshot({
       clock: clock,
     );
     try {
+      final nowTs = _storeNowTs(store);
       final today = todayReport(store);
       final liveRaw = today['live'] as List<Map<String, Object?>>;
       final doneRaw = today['done'] as List<Map<String, Object?>>;
       var active = 0;
       var paused = 0;
+      var receiving = 0;
       final liveSummary = <Map<String, Object?>>[];
       for (final item in liveRaw) {
         final status = (item['status'] ?? '').toString();
@@ -1029,6 +1033,7 @@ Map<String, Object?> barStatusSnapshot({
         } else {
           active++;
         }
+        receiving++;
         if (liveSummary.length < 5) {
           final title = collapseSpaces(
             (item['title'] ?? '').toString().replaceAll(_controlInlineRe, ' '),
@@ -1043,12 +1048,36 @@ Map<String, Object?> barStatusSnapshot({
           });
         }
       }
+      final recentSummary = <Map<String, Object?>>[];
+      for (final item in doneRaw) {
+        if (item['client'] == manualEntryClient) continue;
+        final refRaw = (item['updated_at'] ?? item['ended_at'] ?? item['started_at'])?.toString();
+        final parsed = refRaw == null ? null : DateTime.tryParse(refRaw.trim());
+        if (parsed == null) continue;
+        final age = nowTs - (parsed.toUtc().millisecondsSinceEpoch ~/ 1000);
+        if (age < -60 || age > 300) continue;
+        receiving++;
+        if (recentSummary.length < 3) {
+          final title = collapseSpaces(
+            (item['title'] ?? '').toString().replaceAll(_controlInlineRe, ' '),
+          );
+          final agent = collapseSpaces(
+            (item['agent'] ?? '').toString().replaceAll(_controlInlineRe, ' '),
+          );
+          recentSummary.add(<String, Object?>{
+            'title': title,
+            'agent': agent,
+          });
+        }
+      }
       return <String, Object?>{
         'ok': true,
         'active': active,
         'paused': paused,
         'done_today': doneRaw.length,
+        'receiving': receiving,
         'live': liveSummary,
+        'recent': recentSummary,
       };
     } finally {
       store.close();

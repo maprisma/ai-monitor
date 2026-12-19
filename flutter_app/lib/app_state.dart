@@ -9,6 +9,9 @@ import 'package:maprisma_core_kit/skin.dart';
 import 'i18n.dart';
 import 'window.dart';
 
+/// Window during which recently logged/updated non-manual data counts as "receiving".
+const int receivingDataWindowSec = 300;
+
 /// Main top-level tabs matching the Omarchy plugin (`1`–`5`).
 enum MonitorTab { map, today, history, stats, analyze }
 
@@ -96,6 +99,7 @@ class AppState extends ChangeNotifier {
   List<Map<String, Object?>> agents = const [];
   Map<String, BillingSetting> billing = const {};
   Map<String, bool> tokenCollection = const {};
+  Map<String, AgentActivitySummary> agentActivity = const {};
   Map<String, Map<String, Object?>> guides = {};
 
   bool isTokenCollectionEnabledFor(String agentId) =>
@@ -213,6 +217,87 @@ class AppState extends ChangeNotifier {
 
   int get connectedCount => agents.where((a) => a['connected'] == true).length;
 
+  int get _nowEpochSec => _clock != null
+      ? _clock()
+      : DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+
+  int? _ageSeconds(Object? isoRaw) {
+    if (isoRaw is! String || isoRaw.trim().isEmpty) return null;
+    final parsed = DateTime.tryParse(isoRaw.trim());
+    if (parsed == null) return null;
+    return _nowEpochSec - (parsed.toUtc().millisecondsSinceEpoch ~/ 1000);
+  }
+
+  /// Whether AI Journal has an open task or received non-manual data from
+  /// [agentId] within [receivingDataWindowSec].
+  bool isAgentReceivingNow(String agentId) {
+    if (worksOfAgent(liveWorks, agentId).isNotEmpty) return true;
+    final summary = agentActivity[agentId];
+    if (summary == null) return false;
+    final age = _ageSeconds(summary.lastAt);
+    return age != null && age >= -60 && age <= receivingDataWindowSec;
+  }
+
+  /// Whether AI Journal has ever received non-manual data from [agentId].
+  bool hasAgentReportedData(String agentId) =>
+      (agentActivity[agentId]?.works ?? 0) > 0;
+
+  /// Open tasks plus non-manual finished works received within [receivingDataWindowSec].
+  List<Map<String, Object?>> get recentlyReceivedWorks {
+    final out = <Map<String, Object?>>[];
+    final seen = <String>{};
+    for (final w in liveWorks) {
+      final id = (w['id'] ?? '').toString();
+      if (id.isNotEmpty && !seen.add(id)) continue;
+      out.add(w);
+    }
+    for (final w in doneToday) {
+      if (w['client'] == manualEntryClient) continue;
+      final age = _ageSeconds(w['updated_at'] ?? w['ended_at'] ?? w['started_at']);
+      if (age == null || age < -60 || age > receivingDataWindowSec) continue;
+      final id = (w['id'] ?? '').toString();
+      if (id.isNotEmpty && !seen.add(id)) continue;
+      out.add(w);
+    }
+    return out;
+  }
+
+  bool get isReceivingData => recentlyReceivedWorks.isNotEmpty;
+
+  int get receivingAgentsCount {
+    final ids = <String>{
+      for (final a in agents) (a['id'] ?? '').toString(),
+      ...agentActivity.keys,
+    }..remove('');
+    var count = 0;
+    for (final id in ids) {
+      if (isAgentReceivingNow(id)) count++;
+    }
+    if (count == 0 && recentlyReceivedWorks.isNotEmpty) {
+      return recentlyReceivedWorks.length;
+    }
+    return count;
+  }
+
+  int get reportingAgentsCount {
+    var count = 0;
+    for (final a in agents) {
+      if (a['connected'] == true &&
+          hasAgentReportedData((a['id'] ?? '').toString())) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  String formatAgeShort(Object? isoRaw) {
+    final age = _ageSeconds(isoRaw);
+    if (age == null || age < 60) return i18n.tr('dataJustReceived');
+    if (age < 3600) return i18n.tr('dataAgoMin', [age ~/ 60]);
+    if (age < 86400) return i18n.tr('dataAgoHour', [age ~/ 3600]);
+    return i18n.tr('dataAgoDay', [age ~/ 86400]);
+  }
+
   Map<String, Object?>? agentById(String? id) {
     if (id == null) return null;
     for (final a in agents) {
@@ -221,8 +306,17 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  static MonitorTab? _parseMonitorTab(Object? raw) {
+    if (raw is! String) return null;
+    for (final value in MonitorTab.values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+
   /// Initialize store, run startup orphan close & prune, load initial snapshot.
   void init() {
+    MonitorTab? savedTab;
     if (persistUiPrefs) {
       final prefs = AppUiPrefs.read(_environment);
       final savedLang = prefs['language'];
@@ -234,6 +328,7 @@ class AppState extends ChangeNotifier {
       screenshotKey = prefs['screenshot_key'] == true;
       final rawSkin = prefs[skinKey];
       skinSetting = normalizeAppSkin(rawSkin is String ? rawSkin : null);
+      savedTab = _parseMonitorTab(prefs['last_tab']);
     }
 
     _tryOpenStore(runStartupMaintenance: true);
@@ -242,6 +337,14 @@ class AppState extends ChangeNotifier {
     _reloadSettingsAndTopics();
     if (_windowFocused) {
       refreshAgents(force: true);
+    }
+    final hasHistory = ((stats7['totals'] as Map?)?['works'] as num?)?.toInt() ?? 0;
+    if (savedTab != null &&
+        (connectedCount > 0 || hasHistory > 0 || topics.isNotEmpty)) {
+      tab = savedTab;
+      if (savedTab == MonitorTab.history) _reloadHistory();
+      if (savedTab == MonitorTab.stats) _reloadStats();
+      if (savedTab == MonitorTab.analyze) _reloadAnalysis();
     }
     _lastFileStamp = _computeFileStamp();
 
@@ -335,6 +438,9 @@ class AppState extends ChangeNotifier {
 
   void setTab(MonitorTab next) {
     tab = next;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) => p['last_tab'] = next.name, _environment);
+    }
     if (settingsOpen) _closeGroupEditors();
     settingsOpen = false;
     helpOpen = false;
@@ -567,6 +673,7 @@ class AppState extends ChangeNotifier {
     try {
       today = todayReport(s);
       stats7 = statsReport(s, period: '7d');
+      agentActivity = s.agentActivitySummary();
       snapshotAtMs = DateTime.now().millisecondsSinceEpoch;
       nowMs = snapshotAtMs;
       storeError = null;

@@ -18,6 +18,9 @@ class MapPage extends StatelessWidget {
     final i18n = state.i18n;
     final selected = state.agentById(state.selectedAgentId);
     final showBanner = state.mapMessage != null || state.undoAvailable;
+    final hasLive = state.isReceivingData;
+
+    Widget buildActiveBanner() => _ActiveNowBanner(state: state);
 
     Widget buildBanner() => _StatusBanner(
       message: state.mapMessage ?? '',
@@ -47,6 +50,10 @@ class MapPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
+                if (hasLive) ...[
+                  SizedBox(width: rowW, child: buildActiveBanner()),
+                  const SizedBox(height: 12),
+                ],
                 if (showBanner) ...[
                   SizedBox(width: rowW, child: buildBanner()),
                   const SizedBox(height: 12),
@@ -82,6 +89,10 @@ class MapPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (hasLive) ...[
+                buildActiveBanner(),
+                const SizedBox(height: 12),
+              ],
               if (showBanner) ...[
                 buildBanner(),
                 const SizedBox(height: 12),
@@ -93,6 +104,174 @@ class MapPage extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _ActiveNowBanner extends StatelessWidget {
+  const _ActiveNowBanner({required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+    final runningGreen = markColorsOf(context).running;
+    final live = state.recentlyReceivedWorks;
+    final shown = live.take(3).toList();
+    final extra = live.length - shown.length;
+
+    return Card(
+      key: const ValueKey('map-active-banner'),
+      color: runningGreen.withValues(alpha: 0.12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: runningGreen.withValues(alpha: 0.45)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: runningGreen,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${i18n.tr('mapReceivingData')} (${live.length})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: runningGreen,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TextButton(
+                  key: const ValueKey('map-active-open-today'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => state.setTab(MonitorTab.today),
+                  child: Text(i18n.tr('mapActiveOpenToday')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            for (final w in shown)
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () {
+                  final key = agentKey(w['agent']);
+                  if (key != null && state.agentById(key) != null) {
+                    state.selectAgent(key);
+                  } else {
+                    state.setTab(MonitorTab.today);
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 4),
+                  child: Row(
+                    children: [
+                      Container(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Color(agentColorValue(w['agent'])).withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Color(agentColorValue(w['agent'])),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                (w['agent'] ?? w['client'] ?? '').toString(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          (w['title'] ?? '').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      if (w['status'] == 'paused') ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: scheme.secondaryContainer,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            i18n.tr('paused'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      Text(
+                        (w['status'] == 'active' || w['status'] == 'paused')
+                            ? formatClock(
+                                liveWorkSeconds(w, state.snapshotAtMs, state.nowMs),
+                              )
+                            : state.formatAgeShort(
+                                w['updated_at'] ?? w['ended_at'] ?? w['started_at'],
+                              ),
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (extra > 0)
+              Padding(
+                padding: const EdgeInsets.only(left: 4, top: 2),
+                child: Text(
+                  '+$extra',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -266,12 +445,14 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
       final pos = (_draggingId == id && _dragPos != null)
           ? _dragPos!
           : Offset(positions[i].x, positions[i].y);
-      final activeCount = worksOfAgent(widget.state.liveWorks, id).length;
+      final isReceiving = widget.state.isAgentReceivingNow(id);
+      final hasData = widget.state.hasAgentReportedData(id);
       lines.add(
         _MapEdge(
           pos: pos,
           connected: connected,
-          active: activeCount > 0,
+          active: isReceiving,
+          hasData: hasData,
           color: Color(agentColorValue(id)),
         ),
       );
@@ -304,7 +485,7 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
               shape: BoxShape.circle,
               color: scheme.surfaceContainerHighest,
               border: Border.all(
-                color: widget.state.liveWorks.isNotEmpty
+                color: widget.state.isReceivingData
                     ? runningGreen
                     : scheme.primary,
                 width: 2.5,
@@ -332,6 +513,28 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
+                  if (widget.state.isReceivingData) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      i18n.tr('mapReceivingCount', [widget.state.receivingAgentsCount]),
+                      key: const ValueKey('map-hub-active'),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: runningGreen,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ] else if (widget.state.reportingAgentsCount > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      i18n.tr('mapReportingCount', [widget.state.reportingAgentsCount]),
+                      key: const ValueKey('map-hub-reporting'),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -368,7 +571,9 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
     final isAuto = agent['mode'] == 'auto';
     final selected = widget.state.selectedAgentId == id;
     final live = worksOfAgent(widget.state.liveWorks, id);
-    final active = live.isNotEmpty;
+    final active = widget.state.isAgentReceivingNow(id);
+    final hasData = widget.state.hasAgentReportedData(id);
+    final activity = widget.state.agentActivity[id];
     final color = Color(agentColorValue(id));
     final scheme = Theme.of(context).colorScheme;
 
@@ -378,9 +583,11 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
     final animDuration =
         isDragging ? Duration.zero : const Duration(milliseconds: 180);
 
-    final tooltipMsg = active
+    final tooltipMsg = live.isNotEmpty
         ? '$label — ${live.first['title'] ?? ''}'
-        : label;
+        : (activity != null && activity.works > 0
+              ? '$label — ${widget.state.i18n.tr('agentLastData', [widget.state.formatAgeShort(activity.lastAt), widget.state.i18n.trn('worksN', activity.works)])}'
+              : label);
 
     final labelLeft = (pos.dx - geom.labelW / 2)
         .clamp(0.0, math.max(0.0, boxWidth - geom.labelW))
@@ -445,38 +652,73 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
           message: tooltipMsg,
           child: Opacity(
             opacity: installed ? 1.0 : 0.45,
-            child: Container(
-              width: geom.nodeD,
-              height: geom.nodeD,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: connected
-                    ? color.withValues(alpha: 0.25)
-                    : scheme.surfaceContainerHigh,
-                border: Border.all(
-                  color: active
-                      ? runningGreen
-                      : (selected ? scheme.primary : color),
-                  width: (active || selected) ? 3.0 : 1.8,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: geom.nodeD,
+                  height: geom.nodeD,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: connected
+                        ? color.withValues(alpha: 0.25)
+                        : scheme.surfaceContainerHigh,
+                    border: Border.all(
+                      color: active
+                          ? runningGreen
+                          : (selected ? scheme.primary : color),
+                      width: (active || selected) ? 3.0 : 1.8,
+                    ),
+                    boxShadow: active
+                        ? [
+                            BoxShadow(
+                              color: runningGreen.withValues(alpha: 0.45),
+                              blurRadius: 12,
+                              spreadRadius: 2,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    agentInitials(id, label),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                    ),
+                  ),
                 ),
-                boxShadow: active
-                    ? [
-                        BoxShadow(
-                          color: runningGreen.withValues(alpha: 0.45),
-                          blurRadius: 12,
-                          spreadRadius: 2,
-                        ),
-                      ]
-                    : null,
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                agentInitials(id, label),
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
-                ),
-              ),
+                if (active)
+                  Positioned(
+                    key: ValueKey('map-node-active-dot-$id'),
+                    top: -2,
+                    right: -2,
+                    child: Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: runningGreen,
+                        border: Border.all(color: scheme.surface, width: 2),
+                      ),
+                    ),
+                  )
+                else if (hasData)
+                  Positioned(
+                    key: ValueKey('map-node-data-dot-$id'),
+                    bottom: -1,
+                    right: -1,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: color,
+                        border: Border.all(color: scheme.surface, width: 1.5),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -498,7 +740,8 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: scheme.onSurface,
+              color: active ? runningGreen : scheme.onSurface,
+              fontWeight: active ? FontWeight.w700 : null,
             ),
           ),
         ),
@@ -514,12 +757,14 @@ final class _MapEdge {
     required this.pos,
     required this.connected,
     required this.active,
+    required this.hasData,
     required this.color,
   });
 
   final Offset pos;
   final bool connected;
   final bool active;
+  final bool hasData;
   final Color color;
 }
 
@@ -538,6 +783,21 @@ class _MapLinesPainter extends CustomPainter {
   final Color ringColor;
   final Color activeColor;
 
+  void _drawDashedLine(Canvas canvas, Offset start, Offset end, Paint paint) {
+    final diff = end - start;
+    final dist = diff.distance;
+    if (dist <= 0) return;
+    final dir = diff / dist;
+    const dashLen = 5.0;
+    const gapLen = 4.0;
+    var walked = 0.0;
+    while (walked < dist) {
+      final segEnd = math.min(walked + dashLen, dist);
+      canvas.drawLine(start + dir * walked, start + dir * segEnd, paint);
+      walked += dashLen + gapLen;
+    }
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final ringPaint = Paint()
@@ -548,11 +808,25 @@ class _MapLinesPainter extends CustomPainter {
 
     for (final edge in edges) {
       if (!edge.connected) continue;
-      final paint = Paint()
-        ..color = edge.active ? activeColor : edge.color.withValues(alpha: 0.7)
-        ..strokeWidth = edge.active ? 2.6 : 1.8
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(center, edge.pos, paint);
+      if (edge.active) {
+        final paint = Paint()
+          ..color = activeColor
+          ..strokeWidth = 2.6
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(center, edge.pos, paint);
+      } else if (edge.hasData) {
+        final paint = Paint()
+          ..color = edge.color.withValues(alpha: 0.75)
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(center, edge.pos, paint);
+      } else {
+        final paint = Paint()
+          ..color = edge.color.withValues(alpha: 0.38)
+          ..strokeWidth = 1.4
+          ..strokeCap = StrokeCap.round;
+        _drawDashedLine(canvas, center, edge.pos, paint);
+      }
     }
   }
 
@@ -657,6 +931,10 @@ class _AgentDetailCardState extends State<_AgentDetailCard> {
               ? i18n.tr('agentConnectedPlugin')
               : i18n.tr('agentConnected'))
         : (installed ? i18n.tr('agentDisconnected') : i18n.tr('agentNotFound'));
+    final agentLive = worksOfAgent(widget.state.liveWorks, id);
+    final receivingNow = widget.state.isAgentReceivingNow(id);
+    final activity = widget.state.agentActivity[id];
+    final runningGreen = markColorsOf(context).running;
 
     return Card(
       child: Padding(
@@ -692,6 +970,119 @@ class _AgentDetailCardState extends State<_AgentDetailCard> {
                 ),
               ],
             ),
+            if (receivingNow) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: ValueKey('agent-detail-active-$id'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: runningGreen.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: runningGreen.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: runningGreen,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          i18n.tr('mapReceivingData'),
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: runningGreen,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (agentLive.isNotEmpty)
+                      for (final w in agentLive)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  (w['title'] ?? '').toString(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                formatClock(
+                                  liveWorkSeconds(
+                                    w,
+                                    widget.state.snapshotAtMs,
+                                    widget.state.nowMs,
+                                  ),
+                                ),
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                    else if (activity != null)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              activity.lastTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            widget.state.formatAgeShort(activity.lastAt),
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ] else if (activity != null && activity.works > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                i18n.tr('agentLastData', [
+                  widget.state.formatAgeShort(activity.lastAt),
+                  i18n.trn('worksN', activity.works),
+                ]),
+                key: ValueKey('agent-detail-last-data-$id'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ] else if (connected) ...[
+              const SizedBox(height: 8),
+              Text(
+                i18n.tr('agentNoDataYet'),
+                key: ValueKey('agent-detail-no-data-$id'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
             if (problem != null && problem.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
@@ -807,9 +1198,47 @@ class _AgentDetailCardState extends State<_AgentDetailCard> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        i18n.tr('tokenCollectionTitle'),
-                        style: Theme.of(context).textTheme.labelLarge,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            i18n.tr('tokenCollectionTitle'),
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          Builder(
+                            builder: (context) {
+                              final hasLogs = sessionImportAgentIds.contains(id);
+                              return Container(
+                                key: ValueKey('agent-token-source-$id'),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: hasLogs
+                                      ? scheme.primaryContainer
+                                      : scheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  hasLogs
+                                      ? i18n.tr('tokenSourceMcpAndLogs')
+                                      : i18n.tr('tokenSourceMcpOnly'),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(
+                                        color: hasLogs
+                                            ? scheme.onPrimaryContainer
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 2),
                       Text(

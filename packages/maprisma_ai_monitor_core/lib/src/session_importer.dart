@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'store.dart';
 
+/// Canonical IDs of agents whose local session logs are currently imported.
+const Set<String> sessionImportAgentIds = <String>{'pi', 'claude'};
+
 /// Maximum size of a single session log file scanned for token usage.
 const int _maxSessionFileBytes = 20 * 1024 * 1024;
 

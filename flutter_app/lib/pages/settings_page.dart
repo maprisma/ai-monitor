@@ -20,14 +20,45 @@ import 'topic_groups_section.dart';
 /// - Assistants may read the history (opt-in, off by default, asks once more before turning on,
 ///   updated Known Low #2 hint)
 /// - Clear all history (two-step confirm; finished works only)
-class MonitorSettingsPage extends StatelessWidget {
+class MonitorSettingsPage extends StatefulWidget {
   const MonitorSettingsPage({super.key, required this.state, this.updater});
 
   final AppState state;
   final Updater? updater;
 
   @override
+  State<MonitorSettingsPage> createState() => _MonitorSettingsPageState();
+}
+
+class _MonitorSettingsPageState extends State<MonitorSettingsPage> {
+  final GlobalKey _generalKey = GlobalKey();
+  final GlobalKey _privacyKey = GlobalKey();
+  final GlobalKey _topicsKey = GlobalKey();
+  final GlobalKey _updatesKey = GlobalKey();
+  final TextEditingController _topicFilterCtrl = TextEditingController();
+  String _topicQuery = '';
+
+  @override
+  void dispose() {
+    _topicFilterCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollTo(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      alignment: 0.05,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = widget.state;
+    final updater = widget.updater;
     final i18n = state.i18n;
     final scheme = Theme.of(context).colorScheme;
     final configBlocked = state.settingsProblem != null;
@@ -63,6 +94,13 @@ class MonitorSettingsPage extends StatelessWidget {
       if (!seenAgentIds.add(id)) continue;
       tokenAgentEntries.add((id, agentLabel(id) ?? id));
     }
+
+    final topicQ = _topicQuery.trim().toLowerCase();
+    final filteredTopics = topicQ.isEmpty
+        ? state.topics
+        : state.topics
+            .where((t) => t.topic.toLowerCase().contains(topicQ))
+            .toList();
 
     return SettingsPage(
       title: i18n.tr('settings'),
@@ -104,8 +142,42 @@ class MonitorSettingsPage extends StatelessWidget {
               ),
             ),
           ),
+        Wrap(
+          key: const ValueKey('settings-anchors'),
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            ActionChip(
+              key: const ValueKey('settings-anchor-general'),
+              label: Text(i18n.tr('settingsAnchorGeneral')),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _scrollTo(_generalKey),
+            ),
+            ActionChip(
+              key: const ValueKey('settings-anchor-privacy'),
+              label: Text(i18n.tr('settingsAnchorPrivacy')),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _scrollTo(_privacyKey),
+            ),
+            ActionChip(
+              key: const ValueKey('settings-anchor-topics'),
+              label: Text(i18n.tr('settingsAnchorTopics')),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _scrollTo(_topicsKey),
+            ),
+            if (updater != null)
+              ActionChip(
+                key: const ValueKey('settings-anchor-updates'),
+                label: Text(i18n.tr('settingsAnchorUpdates')),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _scrollTo(_updatesKey),
+              ),
+          ],
+        ),
         // General: Language, Experience mode, & F12 screenshot shortcut (off by default)
-        SettingsSection(
+        KeyedSubtree(
+          key: _generalKey,
+          child: SettingsSection(
           title: i18n.tr('generalSection'),
           children: [
             SettingsChoice<String>(
@@ -148,8 +220,11 @@ class MonitorSettingsPage extends StatelessWidget {
             ),
           ],
         ),
+        ),
         // History & data: Keep history, Assistants may read the history, Clear all
-        SettingsSection(
+        KeyedSubtree(
+          key: _privacyKey,
+          child: SettingsSection(
           title: i18n.tr('historySection'),
           children: [
             Column(
@@ -283,6 +358,7 @@ class MonitorSettingsPage extends StatelessWidget {
             ),
           ],
         ),
+        ),
         // Per-agent token & cost collection toggles
         SettingsSection(
           title: i18n.tr('tokenCollectionSection'),
@@ -304,29 +380,65 @@ class MonitorSettingsPage extends StatelessWidget {
           ],
         ),
         // Topics: per-topic Recorded switch (hex ID) + optional two-step delete
-        SettingsSection(
-          title: i18n.tr('topicsTitle'),
-          note: state.topicMessage ?? i18n.tr('topicsHint'),
-          children: [
-            if (state.topics.isEmpty)
-              SettingsItem(
-                title: i18n.tr('topicsEmpty'),
-              )
-            else
-              for (final row in state.topics)
-                _TopicRowItem(
-                  row: row,
-                  state: state,
-                  disabled: configBlocked,
+        KeyedSubtree(
+          key: _topicsKey,
+          child: SettingsSection(
+            title: i18n.tr('topicsTitle'),
+            note: state.topicMessage ?? i18n.tr('topicsHint'),
+            children: [
+              if (state.topics.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 6),
+                  child: TextField(
+                    key: const ValueKey('settings-topics-search'),
+                    controller: _topicFilterCtrl,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      prefixIcon: const Icon(Icons.search, size: 16),
+                      hintText: i18n.tr('topicsSearchHint'),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: _topicQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              key: const ValueKey('settings-topics-search-clear'),
+                              tooltip: i18n.tr('searchClear'),
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: () {
+                                _topicFilterCtrl.clear();
+                                setState(() => _topicQuery = '');
+                              },
+                            ),
+                    ),
+                    onChanged: (v) => setState(() => _topicQuery = v),
+                  ),
                 ),
-          ],
+              if (state.topics.isEmpty)
+                SettingsItem(
+                  title: i18n.tr('topicsEmpty'),
+                )
+              else if (filteredTopics.isEmpty)
+                SettingsItem(
+                  title: i18n.tr('topicsNoMatch'),
+                )
+              else
+                for (final row in filteredTopics)
+                  _TopicRowItem(
+                    row: row,
+                    state: state,
+                    disabled: configBlocked,
+                  ),
+            ],
+          ),
         ),
         // Topic groups (task 07)
         TopicGroupsSection(state: state, disabled: configBlocked),
         if (updater != null)
-          UpdateSettingsSection(
-            updater: updater!,
-            language: i18n.effectiveLanguage,
+          KeyedSubtree(
+            key: _updatesKey,
+            child: UpdateSettingsSection(
+              updater: updater,
+              language: i18n.effectiveLanguage,
+            ),
           ),
       ],
     );

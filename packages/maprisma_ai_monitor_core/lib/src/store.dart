@@ -99,6 +99,14 @@ final Random _secureRandom = Random.secure();
 /// Signature for additive schema migrations.
 typedef SchemaMigration = void Function(Database db);
 
+/// Aggregated non-manual data-reception summary for one canonical agent ID.
+typedef AgentActivitySummary = ({
+  String lastAt,
+  String lastTitle,
+  int works,
+  bool hasOpen,
+});
+
 /// Additive-only migrations bringing the SQLite schema to [schemaVersion].
 final Map<int, SchemaMigration> defaultMigrations =
     Map<int, SchemaMigration>.unmodifiable({
@@ -1727,6 +1735,66 @@ class Store {
       params,
     );
     return rows.isEmpty ? 0 : (rows.first['c'] as num?)?.toInt() ?? 0;
+  });
+
+  /// Aggregated data-reception summary per canonical agent ID, excluding manual Quick Notes.
+  Map<String, AgentActivitySummary> agentActivitySummary() => _guard((db) {
+    final aggRows = db.select(
+      'SELECT '
+      "COALESCE(agent, client, '') AS sample_name, "
+      'MAX(COALESCE(updated_at, ended_at, started_at)) AS last_at, '
+      'COUNT(*) AS works, '
+      "MAX(CASE WHEN status IN ('active', 'paused') THEN 1 ELSE 0 END) AS has_open "
+      'FROM works '
+      "WHERE COALESCE(client, '') != ? "
+      "AND TRIM(COALESCE(agent, client, '')) != '' "
+      "GROUP BY LOWER(COALESCE(agent, client, ''))",
+      [manualEntryClient],
+    );
+
+    final latestTitleByKey = <String, String>{};
+    final recentRows = db.select(
+      "SELECT COALESCE(agent, client, '') AS sample_name, title "
+      'FROM works '
+      "WHERE COALESCE(client, '') != ? "
+      "AND TRIM(COALESCE(agent, client, '')) != '' "
+      'ORDER BY COALESCE(updated_at, ended_at, started_at) DESC, id DESC '
+      'LIMIT 60',
+      [manualEntryClient],
+    );
+    for (final row in recentRows) {
+      final sample = (row['sample_name'] ?? '').toString();
+      final key = agentKey(sample) ?? normalizeAgentSlug(sample);
+      if (key == null || latestTitleByKey.containsKey(key)) continue;
+      latestTitleByKey[key] = (row['title'] ?? '').toString();
+    }
+
+    final merged = <String, AgentActivitySummary>{};
+    for (final row in aggRows) {
+      final sample = (row['sample_name'] ?? '').toString();
+      final key = agentKey(sample) ?? normalizeAgentSlug(sample);
+      if (key == null) continue;
+      final lastAt = (row['last_at'] ?? '').toString();
+      final works = (row['works'] as num?)?.toInt() ?? 0;
+      final hasOpen = ((row['has_open'] as num?)?.toInt() ?? 0) != 0;
+      final prev = merged[key];
+      if (prev == null) {
+        merged[key] = (
+          lastAt: lastAt,
+          lastTitle: latestTitleByKey[key] ?? '',
+          works: works,
+          hasOpen: hasOpen,
+        );
+      } else {
+        merged[key] = (
+          lastAt: lastAt.compareTo(prev.lastAt) >= 0 ? lastAt : prev.lastAt,
+          lastTitle: latestTitleByKey[key] ?? prev.lastTitle,
+          works: prev.works + works,
+          hasOpen: prev.hasOpen || hasOpen,
+        );
+      }
+    }
+    return merged;
   });
 
   /// Return currently open (active or paused) works with live `active_seconds`.

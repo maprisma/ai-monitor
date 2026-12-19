@@ -319,4 +319,45 @@ void main() {
     expect(textWithUsage, contains('Tokens:'));
     expect(textWithUsage, contains('Cost:'));
   });
+
+  test('barStatusSnapshot counts recently received non-manual works and ignores manual or old ones', () {
+    final store = makeStore();
+    addTearDown(store.close);
+    final configPath = defaultConfigPath(environment: env);
+
+    // Manual Quick Note does not trigger receiving.
+    store.log('Manual note', 'Done.', agent: 'Claude Web', client: manualEntryClient);
+    final snapManual = barStatusSnapshot(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    expect(snapManual['receiving'], 0);
+    expect((snapManual['recent'] as List), isEmpty);
+
+    // Older finished work (2 hours ago) does not trigger receiving.
+    clockNow -= 7200;
+    store.log('Old work', 'Done.', agent: 'Pi');
+    clockNow += 7200;
+    final snapOld = barStatusSnapshot(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    expect(snapOld['receiving'], 0);
+
+    // Fresh non-manual finished work triggers receiving and populates recent.
+    store.log('Fresh work', 'Just logged.', agent: 'Pi');
+    final snapFresh = barStatusSnapshot(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    expect(snapFresh['active'], 0);
+    expect(snapFresh['receiving'], 1);
+    final recent = (snapFresh['recent'] as List).cast<Map<String, Object?>>();
+    expect(recent.length, 1);
+    expect(recent.first['title'], 'Fresh work');
+    expect(recent.first['agent'], 'Pi');
+  });
 }

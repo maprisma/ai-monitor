@@ -24,7 +24,9 @@ pub struct Status {
     pub active: u64,
     pub paused: u64,
     pub done_today: u64,
+    pub receiving: u64,
     pub live: Vec<LiveTask>,
+    pub recent: Vec<LiveTask>,
 }
 
 /// Remove control characters and cap display length to [max_chars] characters.
@@ -97,12 +99,42 @@ pub fn parse_status(text: &str) -> Option<Status> {
         })
         .unwrap_or_default();
 
+    let recent = v
+        .get("recent")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(3)
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let title = obj
+                        .get("title")
+                        .and_then(|s| s.as_str())
+                        .map(|s| clean_snippet(s, MAX_TITLE_CHARS))
+                        .unwrap_or_default();
+                    let agent = obj
+                        .get("agent")
+                        .and_then(|s| s.as_str())
+                        .map(|s| clean_snippet(s, MAX_AGENT_CHARS))
+                        .unwrap_or_default();
+                    Some(LiveTask {
+                        title,
+                        agent,
+                        status: "done".to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Some(Status {
         known: true,
         active: count("active"),
         paused: count("paused"),
         done_today: count("done_today"),
+        receiving: count("receiving"),
         live,
+        recent,
     })
 }
 
@@ -118,7 +150,7 @@ pub enum Look {
 }
 
 pub fn look(s: &Status) -> Look {
-    if s.active > 0 {
+    if s.active > 0 || s.receiving > 0 {
         Look::Running
     } else if s.paused > 0 {
         Look::Paused
@@ -146,7 +178,23 @@ pub fn status_lines(s: &Status) -> Vec<String> {
     }
     let mut lines = vec![];
     match s.active {
-        0 => {}
+        0 => {
+            if s.receiving > 0 {
+                lines.push(tr("Receiving data"));
+                for item in s.recent.iter().take(3) {
+                    let title = clean_snippet(&item.title, MAX_TITLE_CHARS);
+                    let agent = clean_snippet(&item.agent, MAX_AGENT_CHARS);
+                    if !title.is_empty() {
+                        let line = if agent.is_empty() {
+                            format!("• {title}")
+                        } else {
+                            format!("• {title} ({agent})")
+                        };
+                        lines.push(line);
+                    }
+                }
+            }
+        }
         1 => lines.push(tr("1 task active")),
         n => lines.push(trf("{0} tasks active", &[&n.to_string()])),
     }
@@ -386,6 +434,20 @@ mod tests {
             ["3 heute erledigt"]
         );
         crate::i18n::set_language("en");
+    }
+
+    #[test]
+    fn receiving_data_shows_active_icon_and_recent_tooltip() {
+        crate::i18n::set_language("en");
+        let parsed = parse_status(
+            r#"{"ok":true,"active":0,"paused":0,"done_today":1,"receiving":1,"live":[],"recent":[{"title":"Sync notes","agent":"Pi"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(look(&parsed), Look::Running);
+        assert_eq!(
+            status_lines(&parsed),
+            ["Receiving data", "• Sync notes (Pi)", "1 finished today"]
+        );
     }
 
     #[test]
