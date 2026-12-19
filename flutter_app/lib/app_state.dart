@@ -95,7 +95,11 @@ class AppState extends ChangeNotifier {
   };
   List<Map<String, Object?>> agents = const [];
   Map<String, BillingSetting> billing = const {};
+  Map<String, bool> tokenCollection = const {};
   Map<String, Map<String, Object?>> guides = {};
+
+  bool isTokenCollectionEnabledFor(String agentId) =>
+      tokenCollection[agentId] ?? true;
 
   // Settings & Topics state
   String experienceMode = defaultUiMode;
@@ -190,6 +194,7 @@ class AppState extends ChangeNotifier {
   String _lastFileStamp = '';
   String _lastSignature = '';
   DateTime? _lastAgentsDetect;
+  DateTime? _lastSessionImport;
   DateTime? _lastOrphanCheck;
   int detectCallsCount = 0;
 
@@ -527,11 +532,34 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _reloadWorkData({required bool forcePageRefresh}) {
+  void _maybeImportSessions(Store s, {bool force = false}) {
+    final now = DateTime.now();
+    if (!force &&
+        _lastSessionImport != null &&
+        now.difference(_lastSessionImport!) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastSessionImport = now;
+    try {
+      importLocalSessionUsage(s, homeDir: _home, environment: _environment);
+    } on Object {
+      // Session log import is best-effort and must never break UI reloads.
+    }
+  }
+
+  void _reloadWorkData({
+    required bool forcePageRefresh,
+    bool forceSessionImport = false,
+  }) {
     final s = _store;
     billing = readBilling(configPath: _configPath, environment: _environment);
+    tokenCollection = readTokenCollection(
+      configPath: _configPath,
+      environment: _environment,
+    );
     _reloadGroups();
     if (s == null) return;
+    _maybeImportSessions(s, force: forceSessionImport);
     try {
       today = todayReport(s);
       stats7 = statsReport(s, period: '7d');
@@ -568,6 +596,10 @@ class AppState extends ChangeNotifier {
 
   void _reloadSettingsAndTopics() {
     _reloadGroups();
+    tokenCollection = readTokenCollection(
+      configPath: _configPath,
+      environment: _environment,
+    );
     experienceMode = uiMode(configPath: _configPath, environment: _environment);
     final snap = readSettings(configPath: _configPath, environment: _environment);
     retentionDays = snap.retentionDays;
@@ -674,7 +706,7 @@ class AppState extends ChangeNotifier {
 
   void refreshAll() {
     clearConfirmPrompts();
-    _reloadWorkData(forcePageRefresh: true);
+    _reloadWorkData(forcePageRefresh: true, forceSessionImport: true);
     _reloadSettingsAndTopics();
     if (tab == MonitorTab.analyze || analysisLoaded) _reloadAnalysis();
     if (_windowFocused) refreshAgents(force: true);
@@ -1098,6 +1130,40 @@ class AppState extends ChangeNotifier {
     } on Object catch (e) {
       billingMessage = e.toString();
       billingError = true;
+    }
+    notifyListeners();
+  }
+
+  void setTokenCollection(String agentId, {required bool enabled}) {
+    try {
+      writeTokenCollection(
+        agentId,
+        enabled: enabled,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      tokenCollection = readTokenCollection(
+        configPath: _configPath,
+        environment: _environment,
+      );
+      settingsError = false;
+      settingsMessage = i18n.tr('settingsSaved');
+      billingError = false;
+      billingMessage = i18n.tr('billingSaved');
+      _lastFileStamp = _computeFileStamp();
+      if (enabled) {
+        _reloadWorkData(forcePageRefresh: true, forceSessionImport: true);
+      }
+    } on SettingsError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+      billingError = true;
+      billingMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
+      billingError = true;
+      billingMessage = e.toString();
     }
     notifyListeners();
   }

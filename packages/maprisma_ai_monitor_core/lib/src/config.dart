@@ -252,6 +252,98 @@ Map<String, BillingSetting> readBilling({
   return out;
 }
 
+/// Whether token and cost collection is enabled for [agent].
+///
+/// Defaults to `true` when unset. Fails closed (`false`) if `config.json`
+/// exists but is damaged or unsafe.
+bool tokenCollectionForAgent(
+  Object? agent, {
+  Map<String, Object?>? config,
+  bool readDisk = true,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final cfg = config ??
+      (readDisk
+          ? readConfig(
+              configPath: configPath,
+              environment: environment,
+              expectedUid: expectedUid,
+            )
+          : null);
+  if (cfg == null) return false;
+  final key = agentKey(agent) ?? normalizeAgentSlug(agent);
+  if (key == null) return true;
+  final raw = cfg['token_collection'];
+  if (raw is! Map) return true;
+  final entry = raw[key];
+  if (entry is bool) return entry;
+  return true;
+}
+
+/// Read all valid per-agent token collection overrides from `config.json`.
+Map<String, bool> readTokenCollection({
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final cfg = readConfig(
+    configPath: configPath,
+    environment: environment,
+    expectedUid: expectedUid,
+  );
+  final raw = cfg?['token_collection'];
+  if (raw is! Map) return <String, bool>{};
+  final out = <String, bool>{};
+  for (final rawKey in raw.keys) {
+    if (rawKey is! String) continue;
+    if (!billingAgentIds.contains(rawKey) && !isValidAgentId(rawKey)) continue;
+    final value = raw[rawKey];
+    if (value is bool) out[rawKey] = value;
+  }
+  return out;
+}
+
+/// Set or update an agent's token collection flag in `config.json["token_collection"]`.
+String writeTokenCollection(
+  String agentId, {
+  required bool enabled,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  var allowed = billingAgentIds.contains(agentId);
+  if (!allowed && isValidAgentId(agentId)) {
+    try {
+      final explicitHome = environment != null ? environment['HOME'] : null;
+      allowed = knownAgentIds(
+        home: (explicitHome != null && explicitHome.isNotEmpty) ? explicitHome : null,
+        environment: environment,
+        expectedUid: expectedUid,
+      ).contains(agentId);
+    } on ConnectError {
+      allowed = false;
+    }
+  }
+  if (!allowed) {
+    throw SettingsError('Unknown agent: $agentId.');
+  }
+  return writeConfig(
+    (data) {
+      final raw = data['token_collection'];
+      final map = raw is Map
+          ? Map<String, Object?>.from(raw)
+          : <String, Object?>{};
+      map[agentId] = enabled;
+      data['token_collection'] = map;
+    },
+    configPath: configPath,
+    environment: environment,
+    expectedUid: expectedUid,
+  );
+}
+
 /// Read `retention_days` and `agents_read_history` with a user-readable [problem]
 /// when `config.json` is unusable or holds an invalid retention value.
 SettingsSnapshot readSettings({

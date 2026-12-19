@@ -452,6 +452,9 @@ class _TopicBreakdownCardState extends State<_TopicBreakdownCard> {
                   barColor: Color(widget.state.groupColorValue(c.group)),
                   trackColor: scheme.surfaceContainerHighest,
                   i18n: i18n,
+                  inputTokens: (c.rows.first['input_tokens'] as num?)?.toInt(),
+                  outputTokens: (c.rows.first['output_tokens'] as num?)?.toInt(),
+                  showTokens: widget.state.isDeveloperMode,
                 )
               else ...[
                 InkWell(
@@ -505,7 +508,14 @@ class _TopicBreakdownCardState extends State<_TopicBreakdownCard> {
                             const Spacer(),
                             const SizedBox(width: 8),
                             Text(
-                              '${c.works} · ${i18n.formatDuration(c.activeSeconds)}',
+                              _topicMetricsText(
+                                works: c.works,
+                                seconds: c.activeSeconds,
+                                i18n: i18n,
+                                tokens: widget.state.isDeveloperMode
+                                    ? _sumRowTokens(c.rows)
+                                    : null,
+                              ),
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -544,6 +554,9 @@ class _TopicBreakdownCardState extends State<_TopicBreakdownCard> {
                                 .withValues(alpha: 0.75),
                             trackColor: scheme.surfaceContainerHighest,
                             i18n: i18n,
+                            inputTokens: (r['input_tokens'] as num?)?.toInt(),
+                            outputTokens: (r['output_tokens'] as num?)?.toInt(),
+                            showTokens: widget.state.isDeveloperMode,
                           ),
                           const SizedBox(height: 6),
                         ],
@@ -608,6 +621,40 @@ class _BreakdownCard extends StatelessWidget {
   }
 }
 
+int? _sumRowTokens(List<Map<String, Object?>> rows) {
+  var total = 0;
+  var any = false;
+  for (final r in rows) {
+    final inTok = (r['input_tokens'] as num?)?.toInt();
+    final outTok = (r['output_tokens'] as num?)?.toInt();
+    if (inTok != null || outTok != null) {
+      any = true;
+      total += (inTok ?? 0) + (outTok ?? 0);
+    }
+  }
+  return any && total > 0 ? total : null;
+}
+
+String _formatCompactTokens(int total) {
+  if (total < 1000) return '$total tok';
+  if (total < 1000000) {
+    final k = total / 1000.0;
+    return '${k.toStringAsFixed(total >= 10000 ? 0 : 1)}k tok';
+  }
+  return '${(total / 1000000.0).toStringAsFixed(1)}M tok';
+}
+
+String _topicMetricsText({
+  required int works,
+  required int seconds,
+  required AiMonitorI18n i18n,
+  int? tokens,
+}) {
+  final base = '$works · ${i18n.formatDuration(seconds)}';
+  if (tokens == null || tokens <= 0) return base;
+  return '$base · ${_formatCompactTokens(tokens)}';
+}
+
 class _ShareRow extends StatelessWidget {
   const _ShareRow({
     required this.label,
@@ -617,6 +664,9 @@ class _ShareRow extends StatelessWidget {
     required this.barColor,
     required this.trackColor,
     required this.i18n,
+    this.inputTokens,
+    this.outputTokens,
+    this.showTokens = false,
   });
 
   final String label;
@@ -626,10 +676,16 @@ class _ShareRow extends StatelessWidget {
   final Color barColor;
   final Color trackColor;
   final AiMonitorI18n i18n;
+  final int? inputTokens;
+  final int? outputTokens;
+  final bool showTokens;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final totalTokens = showTokens && (inputTokens != null || outputTokens != null)
+        ? (inputTokens ?? 0) + (outputTokens ?? 0)
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -646,7 +702,12 @@ class _ShareRow extends StatelessWidget {
               ),
             ),
             Text(
-              '$works · ${i18n.formatDuration(seconds)}',
+              _topicMetricsText(
+                works: works,
+                seconds: seconds,
+                i18n: i18n,
+                tokens: totalTokens,
+              ),
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),

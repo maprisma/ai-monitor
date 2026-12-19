@@ -150,6 +150,19 @@ class AiMonitorI18n {
     'appSkin': 'App skin',
     'appSkinHint':
         'Visual accent for cards and borders; Follow Maprisma uses the global skin, Native keeps your desktop theme untouched.',
+    'tokenCollectionSection': 'Token collection per agent',
+    'tokenCollectionSectionHint':
+        'Choose which agents may record token counts and reported costs, including session log imports and forwarded runs.',
+    'tokenCollectionTitle': 'Collect token usage',
+    'tokenCollectionAgentHint':
+        'Store reported token counts and costs for this agent (MCP, session logs, and forwarded runs).',
+    'helpTokensTitle': 'Token collection: how it works & limitations',
+    'helpTokensHow':
+        'Where tokens come from: (1) direct MCP reports (input_tokens, output_tokens, cost_usd), (2) read-only session log imports for supported agents (currently Pi in ~/.pi/agent/sessions and Claude Code in ~/.claude/projects, skipping symlinks, files over 20 MiB, and stopping after 2,000 files without modifying source files), and (3) runs forwarded from AI Agents Map (Project Center / ACP).',
+    'helpTokensControl':
+        'Per-agent control: each agent card on the Map and Settings → Token collection per agent include a toggle. Switching an agent off skips its session logs, ignores forwarded usage, and drops token/cost fields for new tasks of that agent while still recording tasks and active time. Token and cost totals (including Stats → By topic) are shown only in Developer mode and hidden in Everyday mode.',
+    'helpTokensLimits':
+        'Limitations: many agents (such as Antigravity, Gemini CLI, Codex, Copilot CLI, Goose, LM Studio, or web chats) do not expose session token logs or know their own usage during MCP calls, so their token and cost fields stay empty unless reported. Session log imports match by agent and overlapping time window (±2 minutes) without overwriting already populated tasks, so long multi-task sessions may attach to only one task or remain unmatched. Reported tokens and costs are not official invoices (cached or reasoning tokens, subscription quotas, and discounts may differ); AI Journal does not estimate missing tokens, and real bills are on the provider\'s website.',
   };
 
   /// English plural fallbacks ahead of the next `tools/gen-translations` run.

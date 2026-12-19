@@ -64,6 +64,14 @@ class MonitorHelpPage extends StatelessWidget {
           ],
         ),
         _HelpCard(
+          title: i18n.tr('helpTokensTitle'),
+          paragraphs: [
+            i18n.tr('helpTokensHow'),
+            i18n.tr('helpTokensControl'),
+            i18n.tr('helpTokensLimits'),
+          ],
+        ),
+        _HelpCard(
           title: i18n.tr('helpReadTitle'),
           paragraphs: [
             i18n.tr('helpReadMap'),

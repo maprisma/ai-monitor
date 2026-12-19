@@ -873,6 +873,7 @@ class Store {
         _deleteWorks(conn, [id]);
         throw TopicMuted();
       }
+      final collectTokens = isTokenCollectionEnabled(row['agent'] ?? row['client']);
       final activeSeconds = _liveSeconds(row, now);
       final sets = <String, Object?>{
         'updated_at': ts,
@@ -902,9 +903,9 @@ class Store {
           ),
         );
       }
-      if (inTok != null) sets['input_tokens'] = inTok;
-      if (outTok != null) sets['output_tokens'] = outTok;
-      if (cost != null) sets['cost_usd'] = cost;
+      if (collectTokens && inTok != null) sets['input_tokens'] = inTok;
+      if (collectTokens && outTok != null) sets['output_tokens'] = outTok;
+      if (collectTokens && cost != null) sets['cost_usd'] = cost;
 
       String? statusNote;
       if (status == 'paused' && row['status'] == 'active') {
@@ -982,6 +983,7 @@ class Store {
         _deleteWorks(conn, [id]);
         throw TopicMuted();
       }
+      final collectTokens = isTokenCollectionEnabled(row['agent'] ?? row['client']);
       final sets = <String, Object?>{
         'summary': cleanSummary,
         'status': 'done',
@@ -996,9 +998,9 @@ class Store {
           newHighlights.take(maxHighlights).toList(),
         );
       }
-      if (inTok != null) sets['input_tokens'] = inTok;
-      if (outTok != null) sets['output_tokens'] = outTok;
-      if (cost != null) sets['cost_usd'] = cost;
+      if (collectTokens && inTok != null) sets['input_tokens'] = inTok;
+      if (collectTokens && outTok != null) sets['output_tokens'] = outTok;
+      if (collectTokens && cost != null) sets['cost_usd'] = cost;
       if (repoName != null) {
         final cleanRn = sanitizeText(repoName, fieldCaps['repo_name']!);
         if (cleanRn.isNotEmpty) sets['repo_name'] = cleanRn;
@@ -1124,6 +1126,9 @@ class Store {
       environment: _environment,
       expectedUid: _expectedUid,
     );
+    final collectTokens = isTokenCollectionEnabled(
+      cleanAgent ?? (cleanClient.isEmpty ? null : cleanClient),
+    );
 
     late final Row inserted;
     _tx(db, (conn) {
@@ -1145,9 +1150,9 @@ class Store {
         'ended_at': _isoUtc(endTs),
         'active_seconds': duration,
         'paused_at': null,
-        'input_tokens': inTok,
-        'output_tokens': outTok,
-        'cost_usd': cost,
+        'input_tokens': collectTokens ? inTok : null,
+        'output_tokens': collectTokens ? outTok : null,
+        'cost_usd': collectTokens ? cost : null,
         'owner_pid': null,
         'owner_starttime': null,
         'billing': billing.type,
@@ -1165,6 +1170,217 @@ class Store {
     _fixWalModes();
     return _workMap(inserted, now);
   });
+
+  /// Whether token and cost collection is currently enabled for [agent].
+  bool isTokenCollectionEnabled(Object? agent) => tokenCollectionForAgent(
+    agent,
+    configPath: _configPath,
+    environment: _environment,
+    expectedUid: _expectedUid,
+  );
+
+  static bool _sameCanonicalAgent(Object? target, Object? candidate) {
+    final targetKey = agentKey(target) ?? normalizeAgentSlug(target);
+    final candidateKey = agentKey(candidate) ?? normalizeAgentSlug(candidate);
+    if (targetKey != null && candidateKey != null) {
+      return targetKey == candidateKey;
+    }
+    final tLabel = (agentLabel(target) ?? '').trim().toLowerCase();
+    final cLabel = (agentLabel(candidate) ?? '').trim().toLowerCase();
+    return tLabel.isNotEmpty && tLabel == cLabel;
+  }
+
+  /// Attach reported token/cost usage to an existing work whose active window
+  /// overlaps `[startSec, endSec]` for [agent]. Returns the updated work map
+  /// or `null` if no matching work needed an update.
+  Map<String, Object?>? attachUsageByWindow({
+    required String agent,
+    required int startSec,
+    required int endSec,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? costUsd,
+    int toleranceSec = 120,
+    bool overwrite = false,
+  }) => _guard((db) {
+    final inTok = _parseTokens('input_tokens', inputTokens);
+    final outTok = _parseTokens('output_tokens', outputTokens);
+    final cost = _parseCost(costUsd);
+    if (inTok == null && outTok == null && cost == null) return null;
+
+    final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
+    if (cleanAgentRaw.isEmpty) return null;
+    if (!isTokenCollectionEnabled(cleanAgentRaw)) return null;
+
+    final lo = startSec <= endSec ? startSec : endSec;
+    final hi = startSec <= endSec ? endSec : startSec;
+    final loIso = _isoUtc(lo - toleranceSec);
+    final hiIso = _isoUtc(hi + toleranceSec);
+
+    final windowRows = db.select(
+      'SELECT * FROM works '
+      'WHERE started_at <= ? AND COALESCE(ended_at, updated_at) >= ? '
+      'ORDER BY started_at DESC LIMIT 100',
+      [hiIso, loIso],
+    );
+    final candidates = windowRows
+        .where((row) => _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']))
+        .toList();
+    if (candidates.isEmpty) return null;
+
+    if (!overwrite) {
+      for (final row in candidates) {
+        if (row['input_tokens'] == inTok &&
+            row['output_tokens'] == outTok &&
+            (cost == null || row['cost_usd'] == cost)) {
+          return null;
+        }
+      }
+    }
+
+    final targetMid = (lo + hi) ~/ 2;
+    Row? best;
+    var bestMissing = false;
+    var bestDist = 1 << 60;
+    for (final row in candidates) {
+      final hasNone = row['input_tokens'] == null && row['output_tokens'] == null;
+      if (!overwrite && !hasNone && (cost == null || row['cost_usd'] != null)) {
+        continue;
+      }
+      final wStart = _parseIsoUtc(row['started_at']?.toString()) ?? lo;
+      final wEnd =
+          _parseIsoUtc((row['ended_at'] ?? row['updated_at'])?.toString()) ?? wStart;
+      final dist = (((wStart + wEnd) ~/ 2) - targetMid).abs();
+      if (best == null ||
+          (hasNone && !bestMissing) ||
+          (hasNone == bestMissing && dist < bestDist)) {
+        best = row;
+        bestMissing = hasNone;
+        bestDist = dist;
+      }
+    }
+    if (best == null) return null;
+
+    final sets = <String, Object?>{};
+    if (inTok != null && (overwrite || best['input_tokens'] == null)) {
+      sets['input_tokens'] = inTok;
+    }
+    if (outTok != null && (overwrite || best['output_tokens'] == null)) {
+      sets['output_tokens'] = outTok;
+    }
+    if (cost != null && (overwrite || best['cost_usd'] == null)) {
+      sets['cost_usd'] = cost;
+    }
+    if (sets.isEmpty) return null;
+
+    final now = _now();
+    sets['updated_at'] = _isoUtc(now);
+    final workId = best['id'] as String;
+    late final Row updated;
+    _tx(db, (conn) {
+      final assignments = sets.keys.map((k) => '$k = ?').join(', ');
+      conn.execute(
+        'UPDATE works SET $assignments WHERE id = ?',
+        [...sets.values, workId],
+      );
+      updated = _row(conn, workId)!;
+    });
+    _fixWalModes();
+    return _workMap(updated, now);
+  });
+
+  /// Record externally captured usage (e.g. from an ACP runner) by attaching
+  /// it to an overlapping work or logging a completed entry when missing.
+  Map<String, Object?> recordExternalUsage({
+    required String agent,
+    required String title,
+    String? topic,
+    String? summary,
+    String? model,
+    String? client,
+    int? startSec,
+    int? endSec,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? costUsd,
+    String? outcome,
+    bool createIfMissing = true,
+  }) {
+    if (!isTokenCollectionEnabled(agent)) {
+      return <String, Object?>{
+        'matched': false,
+        'created': false,
+        'skipped': true,
+        'work': null,
+      };
+    }
+    if (endSec != null) {
+      final attached = attachUsageByWindow(
+        agent: agent,
+        startSec: startSec ?? (endSec - 60),
+        endSec: endSec,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+        costUsd: costUsd,
+      );
+      if (attached != null) {
+        return <String, Object?>{
+          'matched': true,
+          'created': false,
+          'work': attached,
+        };
+      }
+    }
+    if (!createIfMissing) {
+      return <String, Object?>{
+        'matched': false,
+        'created': false,
+        'work': null,
+      };
+    }
+
+    final now = _now();
+    final rawStart = startSec ?? (now - 60);
+    final rawEnd = endSec ?? now;
+    final clampedStart = rawStart < now ? rawStart : now;
+    final clampedEnd = rawEnd >= clampedStart ? rawEnd : clampedStart;
+    final durationMinutes = ((clampedEnd - clampedStart) / 60).round().clamp(1, 10080);
+
+    final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
+    final cleanAgent = cleanAgentRaw.isEmpty ? 'Assistant' : agentLabel(cleanAgentRaw);
+    final cleanSummary = sanitizeText(summary, fieldCaps['summary']!, multiline: true);
+    final resolvedSummary =
+        cleanSummary.isEmpty ? 'Completed task via $cleanAgent.' : cleanSummary;
+
+    try {
+      final created = log(
+        title,
+        resolvedSummary,
+        topic: topic,
+        outcome: outcome ?? 'done',
+        durationMinutes: durationMinutes,
+        startedAt: _isoUtc(clampedStart),
+        agent: cleanAgent,
+        model: model,
+        client: client,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+        costUsd: costUsd,
+      );
+      return <String, Object?>{
+        'matched': false,
+        'created': true,
+        'work': created,
+      };
+    } on TopicMuted {
+      return <String, Object?>{
+        'matched': false,
+        'created': false,
+        'muted': true,
+        'work': null,
+      };
+    }
+  }
 
   /// Fetch one work entry by id (including its `notes`), or `null`.
   Map<String, Object?>? get(Object? workId) => _guard((db) {

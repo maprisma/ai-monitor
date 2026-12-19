@@ -799,6 +799,41 @@ class _AgentDetailCardState extends State<_AgentDetailCard> {
                 color: scheme.onSurfaceVariant,
               ),
             ),
+            const Divider(height: 24),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        i18n.tr('tokenCollectionTitle'),
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        i18n.tr('tokenCollectionAgentHint'),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Switch(
+                  key: ValueKey('agent-token-collection-$id'),
+                  value: widget.state.isTokenCollectionEnabledFor(id),
+                  onChanged: widget.state.settingsProblem != null
+                      ? null
+                      : (enabled) => widget.state.setTokenCollection(
+                          id,
+                          enabled: enabled,
+                        ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

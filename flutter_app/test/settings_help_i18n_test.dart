@@ -195,6 +195,14 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text(aiMonitorTranslations['de']!['help']!), findsAtLeastNWidgets(1));
     expect(find.text(aiMonitorTranslations['de']!['helpStartTitle']!), findsOneWidget);
+    final helpTokensFinder = find.text(aiMonitorTranslations['de']!['helpTokensTitle']!);
+    await tester.scrollUntilVisible(
+      helpTokensFinder,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(helpTokensFinder, findsOneWidget);
     expect(find.text(aiMonitorTranslations['de']!['helpGroupsTitle']!), findsOneWidget);
     expect(find.text(aiMonitorTranslations['de']!['helpGroupsStats']!), findsOneWidget);
   });

@@ -203,4 +203,36 @@ void main() {
       throwsA(isA<SettingsError>()),
     );
   });
+
+  test('tokenCollectionForAgent defaults true, persists overrides, and fails closed', () {
+    expect(tokenCollectionForAgent('Pi', environment: env), isTrue);
+    expect(tokenCollectionForAgent('Claude Code', environment: env), isTrue);
+    expect(readTokenCollection(environment: env), isEmpty);
+
+    writeConfig((d) => d['keep_me'] = 42, environment: env);
+    writeTokenCollection('pi', enabled: false, environment: env);
+    writeTokenCollection('claude', enabled: true, environment: env);
+
+    expect(tokenCollectionForAgent('Pi', environment: env), isFalse);
+    expect(tokenCollectionForAgent('pi', environment: env), isFalse);
+    expect(tokenCollectionForAgent('Claude Code', environment: env), isTrue);
+    expect(readTokenCollection(environment: env), {'pi': false, 'claude': true});
+    expect(readConfig(environment: env)!['keep_me'], 42);
+
+    expect(
+      () => writeTokenCollection('unknown-agent-xyz', enabled: false, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+
+    // Corrupt config fails closed (false) and is never overwritten.
+    File(cfgPath).writeAsStringSync('{corrupt');
+    chmodPath(cfgPath, 0x180);
+    expect(tokenCollectionForAgent('Pi', environment: env), isFalse);
+    expect(tokenCollectionForAgent('Claude Code', environment: env), isFalse);
+    expect(
+      () => writeTokenCollection('pi', enabled: true, environment: env),
+      throwsA(isA<SettingsError>()),
+    );
+    expect(File(cfgPath).readAsStringSync(), '{corrupt');
+  });
 }

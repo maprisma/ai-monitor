@@ -45,6 +45,25 @@ class MonitorSettingsPage extends StatelessWidget {
       (null, i18n.tr('keepForever')),
     ];
 
+    final tokenAgentEntries = <(String, String)>[];
+    final seenAgentIds = <String>{};
+    if (state.agents.isNotEmpty) {
+      for (final a in state.agents) {
+        final id = a['id']?.toString() ?? '';
+        if (id.isEmpty || !seenAgentIds.add(id)) continue;
+        tokenAgentEntries.add((id, (a['label'] ?? agentLabel(id) ?? id).toString()));
+      }
+    } else {
+      for (final id in connectAgentIds) {
+        if (!seenAgentIds.add(id)) continue;
+        tokenAgentEntries.add((id, agentLabel(id) ?? id));
+      }
+    }
+    for (final id in state.tokenCollection.keys) {
+      if (!seenAgentIds.add(id)) continue;
+      tokenAgentEntries.add((id, agentLabel(id) ?? id));
+    }
+
     return SettingsPage(
       title: i18n.tr('settings'),
       actions: [
@@ -262,6 +281,26 @@ class MonitorSettingsPage extends StatelessWidget {
                 ),
               ),
             ),
+          ],
+        ),
+        // Per-agent token & cost collection toggles
+        SettingsSection(
+          title: i18n.tr('tokenCollectionSection'),
+          note: i18n.tr('tokenCollectionSectionHint'),
+          children: [
+            for (final entry in tokenAgentEntries)
+              SettingsToggle(
+                key: ValueKey('settings-token-collection-${entry.$1}'),
+                title: entry.$2,
+                description: i18n.tr('tokenCollectionAgentHint'),
+                value: state.isTokenCollectionEnabledFor(entry.$1),
+                onChanged: configBlocked
+                    ? null
+                    : (enabled) => state.setTokenCollection(
+                        entry.$1,
+                        enabled: enabled,
+                      ),
+              ),
           ],
         ),
         // Topics: per-topic Recorded switch (hex ID) + optional two-step delete

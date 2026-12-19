@@ -511,6 +511,8 @@ Map<String, Object?> statsReport(
   for (var i = 0; i < byTopic.length && i < topicGroups.length; i++) {
     byTopic[i]['topic_key'] = topicGroups[i]['topic_key'];
     byTopic[i]['group'] = topicGroups[i]['group'] ?? uncategorisedGroupId;
+    byTopic[i]['input_tokens'] = _nullableInt(topicGroups[i]['input_tokens']);
+    byTopic[i]['output_tokens'] = _nullableInt(topicGroups[i]['output_tokens']);
   }
   final byGroup = (repGroup['groups'] as List? ?? const [])
       .cast<Map<String, Object?>>();

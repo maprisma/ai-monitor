@@ -12,6 +12,7 @@ export 'src/paths.dart';
 export 'src/proc.dart';
 export 'src/reports.dart';
 export 'src/sanitize.dart';
+export 'src/session_importer.dart';
 export 'src/store.dart';
 export 'src/topic_groups.dart';
 export 'src/topics.dart';
