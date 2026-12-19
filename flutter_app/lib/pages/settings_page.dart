@@ -9,6 +9,7 @@ import '../app_state.dart';
 import '../i18n.dart';
 import '../window.dart';
 import '../widgets/group_visuals.dart';
+import '../widgets/impact_dialogs.dart';
 import 'topic_groups_section.dart';
 
 /// Settings page built with `maprisma_ui` COSMIC-style settings primitives.
@@ -335,6 +336,37 @@ class _MonitorSettingsPageState extends State<MonitorSettingsPage> {
                   ),
               ],
             ),
+            if (state.isDeveloperMode) ...[
+              SettingsToggle(
+                key: const ValueKey('settings-impact-toggle'),
+                title: i18n.tr('impactToggleTitle'),
+                description: i18n.tr('impactToggleHint'),
+                value: state.impactEstimatesOn,
+                onChanged: configBlocked ? null : state.setImpactEstimatesOn,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${state.impactFactors.version} (${state.impactFactorsCustom ? i18n.tr('impactCustomBadge') : i18n.tr('impactDefaultBadge')})',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('settings-impact-sources-btn'),
+                      onPressed: () => openImpactSourcesDialog(context, state),
+                      icon: const Icon(Icons.menu_book_outlined, size: 15),
+                      label: Text(i18n.tr('impactSourcesBtn')),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             SettingsItem(
               title: i18n.tr('clearAll'),
               description: state.confirmClearAll

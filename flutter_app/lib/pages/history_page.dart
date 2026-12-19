@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
+import '../i18n.dart';
 import '../widgets/group_visuals.dart';
 import '../widgets/topic_group_card.dart';
 import '../widgets/work_card.dart';
@@ -61,6 +64,30 @@ class _HistoryPageState extends State<HistoryPage> {
     super.dispose();
   }
 
+  Future<void> _pickHistoryDay() async {
+    final now = DateTime.now();
+    DateTime initial = now;
+    final current = widget.state.historyDay;
+    if (current != null && current.length == 10) {
+      final parsed = DateTime.tryParse(current);
+      if (parsed != null && !parsed.isAfter(now)) {
+        initial = parsed;
+      }
+    }
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year, now.month, now.day),
+    );
+    if (picked == null || !mounted) return;
+    final formatted =
+        '${picked.year.toString().padLeft(4, '0')}-'
+        '${picked.month.toString().padLeft(2, '0')}-'
+        '${picked.day.toString().padLeft(2, '0')}';
+    widget.state.setHistoryFilters(day: formatted);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -108,15 +135,41 @@ class _HistoryPageState extends State<HistoryPage> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SegmentedButton<int>(
+                    emptySelectionAllowed: true,
                     segments: [
                       ButtonSegment(value: 7, label: Text(i18n.tr('days7'))),
                       ButtonSegment(value: 30, label: Text(i18n.tr('days30'))),
                       ButtonSegment(value: 90, label: Text(i18n.tr('days90'))),
                     ],
-                    selected: {state.historyDays},
-                    onSelectionChanged: (sel) =>
-                        state.setHistoryFilters(days: sel.first),
+                    selected: state.historyDay == null
+                        ? {state.historyDays}
+                        : <int>{},
+                    onSelectionChanged: (sel) {
+                      if (sel.isEmpty) return;
+                      state.setHistoryFilters(days: sel.first, clearDay: true);
+                    },
                   ),
+                  if (state.historyDay == null)
+                    OutlinedButton.icon(
+                      key: const ValueKey('history-day-picker'),
+                      onPressed: _pickHistoryDay,
+                      icon: const Icon(Icons.calendar_today, size: 15),
+                      label: Text(i18n.tr('historyPickDay')),
+                    )
+                  else
+                    InputChip(
+                      key: const ValueKey('history-day-chip'),
+                      avatar: const Icon(Icons.calendar_today, size: 15),
+                      label: Text(state.historyDay!),
+                      deleteIcon: const Icon(
+                        Icons.close,
+                        key: ValueKey('history-day-clear'),
+                        size: 16,
+                      ),
+                      deleteButtonTooltipMessage: i18n.tr('historyClearDay'),
+                      onPressed: _pickHistoryDay,
+                      onDeleted: () => state.setHistoryFilters(clearDay: true),
+                    ),
                   SizedBox(
                     width: 170,
                     child: DropdownButtonFormField<String?>(
@@ -261,6 +314,12 @@ class _HistoryPageState extends State<HistoryPage> {
                             ),
                           ),
                         ),
+                        if (state.historyHasMore)
+                          TextButton(
+                            key: const ValueKey('history-load-more-top'),
+                            onPressed: state.loadMoreHistory,
+                            child: Text(i18n.tr('historyLoadMore')),
+                          ),
                       ],
                     ),
                   ),
@@ -316,6 +375,23 @@ class _HistoryPageState extends State<HistoryPage> {
                   ),
                   const SizedBox(height: 16),
                 ],
+                if (state.historyHasMore)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('history-load-more'),
+                        onPressed: state.loadMoreHistory,
+                        icon: const Icon(Icons.expand_more, size: 18),
+                        label: Text(
+                          i18n.tr('historyLoadMoreCount', [
+                            (state.historyTotalCount - state.historyShownCount)
+                                .clamp(0, 999999),
+                          ]),
+                        ),
+                      ),
+                    ),
+                  ),
             ],
           ),
         );
@@ -344,13 +420,77 @@ class _DayHistorySection extends StatefulWidget {
 
 class _DayHistorySectionState extends State<_DayHistorySection> {
   final Set<String> _open = <String>{};
+  final Map<String, GlobalKey> _cardKeys = <String, GlobalKey>{};
+  String? _highlightedWorkId;
+
+  String _formatClock(int ms) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _blockTooltip(DayTimelineBlock blk, AiMonitorI18n i18n) {
+    final w = blk.work;
+    final title = (w['title'] ?? '').toString().trim();
+    final agent = (w['agent'] ?? '').toString().trim();
+    final status = (w['status'] ?? '').toString();
+    final secs = (w['active_seconds'] as num?)?.toInt() ?? 0;
+    final startStr = blk.fromMs > 0 ? _formatClock(blk.fromMs) : '';
+    final endStr = blk.toMs > 0 ? _formatClock(blk.toMs) : '';
+    final spanText = startStr.isEmpty
+        ? ''
+        : status == 'active'
+            ? '$startStr–…'
+            : status == 'paused'
+                ? '$startStr–$endStr (${i18n.tr('stPaused').toLowerCase()})'
+                : '$startStr–$endStr';
+    final parts = <String>[
+      if (title.isNotEmpty) title,
+      if (agent.isNotEmpty) agent,
+      if (spanText.isNotEmpty) spanText,
+      i18n.formatDuration(secs),
+    ];
+    return parts.join(' · ');
+  }
+
+  void _focusWork(
+    Map<String, Object?> work,
+    String day,
+    List<TopicWorkCluster> clusters,
+  ) {
+    final workId = work['id']?.toString();
+    if (workId == null || workId.isEmpty) return;
+    setState(() {
+      _highlightedWorkId = workId;
+      for (final c in clusters) {
+        if (c.totalWorks > 1 &&
+            c.works.any((item) => item['id']?.toString() == workId)) {
+          _open.add('$day::${c.id}');
+          break;
+        }
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _cardKeys[workId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 220),
+          alignment: 0.2,
+        );
+      }
+    });
+  }
 
   Widget _card(Map<String, Object?> w) {
     final state = widget.state;
     final groupId = groupIdOf(w);
     final rawTopic = (w['topic'] ?? '').toString();
     final topic = rawTopic.isEmpty ? defaultTopic : rawTopic;
-    return WorkCard(
+    final id = (w['id'] ?? '').toString();
+    final highlighted = id.isNotEmpty && id == _highlightedWorkId;
+    final scheme = Theme.of(context).colorScheme;
+    final card = WorkCard(
       key: ValueKey('hist-${w['id']}'),
       work: w,
       i18n: state.i18n,
@@ -358,12 +498,24 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
       groupColor: Color(state.groupColorValue(groupId)),
       groupName: state.groupName(groupId),
       groupChoices: [
-        for (final id in state.topicGroups.ids)
-          (id, GroupLabel(state: state, id: id)),
+        for (final gid in state.topicGroups.ids)
+          (gid, GroupLabel(state: state, id: gid)),
       ],
-      onPutIntoGroup: (id) => state.pinTopicToGroup(topic, id),
+      onPutIntoGroup: (gid) => state.pinTopicToGroup(topic, gid),
       onEdit: () => openEditWorkDialog(context, state, w),
       onDelete: () => openDeleteWorkDialog(context, state, w),
+    );
+    if (id.isEmpty) return card;
+    final key = _cardKeys.putIfAbsent(id, GlobalKey.new);
+    return Container(
+      key: key,
+      decoration: highlighted
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: scheme.primary, width: 2),
+            )
+          : null,
+      child: card,
     );
   }
 
@@ -400,15 +552,23 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
+    final i18n = state.i18n;
     final day = (widget.dayEntry['day'] ?? '').toString();
     final works = (widget.dayEntry['works'] as List? ?? const []).cast<Map<String, Object?>>();
-    final blocks = computeDayBlocks(works, day, widget.nowMs, splitLanes: true);
+    final timelineWorks = (widget.dayEntry['timeline_works'] as List? ??
+            widget.dayEntry['works'] as List? ??
+            const [])
+        .cast<Map<String, Object?>>();
+    final blocks = computeDayBlocks(timelineWorks, day, widget.nowMs, splitLanes: true);
+    final extraOverlaps = blocks.where((b) => b.overflowed).length;
     final totalSecs = works.fold<int>(
       0,
       (sum, w) => sum + ((w['active_seconds'] as num?)?.toInt() ?? 0),
     );
     final clusters = groupWorksByTopicCluster(works);
     final scheme = Theme.of(context).colorScheme;
+    final timelineHeight =
+        (blocks.isNotEmpty && blocks.first.lanes > 1) ? 30.0 : 18.0;
 
     // Build chronological segments: full-width TopicGroupCards for multi-task
     // clusters, and grouped runs of consecutive singletons for 2-column Wrap.
@@ -435,7 +595,7 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
               if (!_open.add(openKey)) _open.remove(openKey);
             }),
             groupColor: Color(state.groupColorValue(c.group)),
-            i18n: state.i18n,
+            i18n: i18n,
             twoColumns: widget.wide,
             itemBuilder: _card,
           ),
@@ -457,7 +617,7 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
             ),
             const Spacer(),
             Text(
-              state.i18n.formatDuration(totalSecs),
+              i18n.formatDuration(totalSecs),
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -465,14 +625,123 @@ class _DayHistorySectionState extends State<_DayHistorySection> {
           ],
         ),
         const SizedBox(height: 6),
-        SizedBox(
-          height: (blocks.isNotEmpty && blocks.first.lanes > 1) ? 28 : 16,
-          child: CustomPaint(
-            painter: _TimelinePainter(
-              blocks: blocks,
-              trackColor: scheme.surfaceContainerHighest,
+        Row(
+          children: [
+            Flexible(
+              child: Tooltip(
+                message: i18n.tr('taskSpansHint'),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        i18n.tr('taskSpansLabel'),
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.info_outline,
+                      size: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
             ),
+            if (extraOverlaps > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                key: ValueKey('timeline-overlap-$day'),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: scheme.tertiaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  i18n.trn('timelineOverlapN', extraOverlaps),
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontSize: 10,
+                    color: scheme.onTertiaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 4),
+        SizedBox(
+          height: timelineHeight,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final totalW = box.maxWidth;
+              return Stack(
+                children: [
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _TimelinePainter(
+                        blocks: blocks,
+                        trackColor: scheme.surfaceContainerHighest,
+                        tickColor: scheme.outlineVariant.withValues(alpha: 0.45),
+                        highlightColor: scheme.primary,
+                        highlightedWorkId: _highlightedWorkId,
+                      ),
+                    ),
+                  ),
+                  if (totalW > 0)
+                    for (final blk in blocks)
+                      Builder(
+                        builder: (context) {
+                          final laneH = timelineHeight / blk.lanes;
+                          final top = blk.lane * laneH + 1;
+                          final h = (laneH - 2).clamp(6.0, timelineHeight);
+                          final rawW = (blk.to - blk.from) * totalW;
+                          final w = math.max(8.0, rawW).clamp(0.0, totalW);
+                          final rawLeft = blk.from * totalW;
+                          final left = rawLeft.clamp(0.0, math.max(0.0, totalW - w)).toDouble();
+                          final workId = (blk.work['id'] ?? '').toString();
+                          return Positioned(
+                            left: left,
+                            top: top,
+                            width: w.toDouble(),
+                            height: h,
+                            child: Tooltip(
+                              message: _blockTooltip(blk, i18n),
+                              child: Material(
+                                type: MaterialType.transparency,
+                                child: InkWell(
+                                  key: ValueKey('timeline-block-$day-$workId'),
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: () => _focusWork(blk.work, day, clusters),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                ],
+              );
+            },
           ),
+        ),
+        const SizedBox(height: 2),
+        Row(
+          key: ValueKey('timeline-axis-$day'),
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            for (final tick in const ['00:00', '06:00', '12:00', '18:00', '24:00'])
+              Text(
+                tick,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: 10,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 8),
         for (var i = 0; i < segments.length; i++) ...[
@@ -632,10 +901,19 @@ class _SortList extends StatelessWidget {
 }
 
 class _TimelinePainter extends CustomPainter {
-  const _TimelinePainter({required this.blocks, required this.trackColor});
+  const _TimelinePainter({
+    required this.blocks,
+    required this.trackColor,
+    required this.tickColor,
+    required this.highlightColor,
+    this.highlightedWorkId,
+  });
 
   final List<DayTimelineBlock> blocks;
   final Color trackColor;
+  final Color tickColor;
+  final Color highlightColor;
+  final String? highlightedWorkId;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -644,20 +922,45 @@ class _TimelinePainter extends CustomPainter {
       RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(6)),
       trackPaint,
     );
+    final tickPaint = Paint()
+      ..color = tickColor
+      ..strokeWidth = 1;
+    for (final frac in const [0.25, 0.5, 0.75]) {
+      final x = size.width * frac;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), tickPaint);
+    }
     for (final blk in blocks) {
       final laneH = size.height / blk.lanes;
       final top = blk.lane * laneH + 2;
       final h = (laneH - 4).clamp(4.0, size.height);
       final left = blk.from * size.width;
       final width = ((blk.to - blk.from) * size.width).clamp(4.0, size.width);
-      final paint = Paint()..color = Color(blk.colorValue);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(left, top, width, h),
-          const Radius.circular(4),
-        ),
-        paint,
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, top, width, h),
+        const Radius.circular(4),
       );
+      final isPaused = blk.work['status'] == 'paused';
+      final baseColor = Color(blk.colorValue);
+      final paint = Paint()
+        ..color = isPaused ? baseColor.withValues(alpha: 0.45) : baseColor;
+      canvas.drawRRect(rrect, paint);
+      if (isPaused) {
+        final pausedBorder = Paint()
+          ..color = baseColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1;
+        canvas.drawRRect(rrect, pausedBorder);
+      }
+      final workId = blk.work['id']?.toString();
+      if (highlightedWorkId != null &&
+          workId != null &&
+          workId == highlightedWorkId) {
+        final selBorder = Paint()
+          ..color = highlightColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2;
+        canvas.drawRRect(rrect, selBorder);
+      }
     }
   }
 

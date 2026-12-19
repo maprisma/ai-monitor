@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import 'agents.dart';
 import 'store.dart';
 
 /// Canonical IDs of agents whose local session logs are currently imported.
@@ -40,6 +44,9 @@ class _ParsedSessionUsage {
     required this.endSec,
     required this.inputTokens,
     required this.outputTokens,
+    this.cacheReadTokens,
+    this.cacheWriteTokens,
+    this.reasoningTokens,
     required this.costUsd,
   });
 
@@ -47,6 +54,9 @@ class _ParsedSessionUsage {
   final int endSec;
   final int inputTokens;
   final int outputTokens;
+  final int? cacheReadTokens;
+  final int? cacheWriteTokens;
+  final int? reasoningTokens;
   final double? costUsd;
 }
 
@@ -83,19 +93,40 @@ SessionImportResult importLocalSessionUsage(
   for (final src in sources) {
     if (scanned >= _maxSessionFiles) break;
     if (!store.isTokenCollectionEnabled(src.agent)) continue;
+    final agentSlug = agentKey(src.agent) ?? src.agent.toLowerCase();
     final files = _collectJsonlFiles(src.root, limit: _maxSessionFiles - scanned);
     for (final file in files) {
       scanned++;
+      FileStat stat;
+      try {
+        stat = file.statSync();
+      } on FileSystemException {
+        continue;
+      }
+      final mtimeMs = stat.modified.millisecondsSinceEpoch;
+      final size = stat.size;
+      final relPath = p.relative(file.path, from: src.root);
+      final sessionKey = sha256.convert(utf8.encode('$agentSlug|$relPath')).toString();
+      final meta = store.sessionLinkMeta(sessionKey);
+      if (meta != null && meta.mtimeMs == mtimeMs && meta.size == size) {
+        continue;
+      }
       final parsed = _parseSessionFile(file);
       if (parsed == null) continue;
       withUsage++;
-      final work = store.attachUsageByWindow(
+      final work = store.attachSessionUsage(
+        sessionKey: sessionKey,
         agent: src.agent,
         startSec: parsed.startSec,
         endSec: parsed.endSec,
         inputTokens: parsed.inputTokens,
         outputTokens: parsed.outputTokens,
+        cacheReadTokens: parsed.cacheReadTokens,
+        cacheWriteTokens: parsed.cacheWriteTokens,
+        reasoningTokens: parsed.reasoningTokens,
         costUsd: parsed.costUsd,
+        fileMtimeMs: mtimeMs,
+        fileSize: size,
       );
       if (work != null) {
         matched++;
@@ -162,6 +193,12 @@ _ParsedSessionUsage? _parseSessionFile(File file) {
   int? maxSec;
   var totalIn = 0;
   var totalOut = 0;
+  var totalCacheRead = 0;
+  var totalCacheWrite = 0;
+  var totalReasoning = 0;
+  var sawCacheRead = false;
+  var sawCacheWrite = false;
+  var sawReasoning = false;
   var totalCost = 0.0;
   var hasCost = false;
   var sawUsage = false;
@@ -188,18 +225,62 @@ _ParsedSessionUsage? _parseSessionFile(File file) {
     final usage = _extractUsageMap(decoded, msg);
     if (usage == null) continue;
 
+    final promptDetails = usage['prompt_tokens_details'] is Map
+        ? usage['prompt_tokens_details'] as Map
+        : null;
+    final outputDetails = usage['output_tokens_details'] is Map
+        ? usage['output_tokens_details'] as Map
+        : null;
+
     final inTok = _nonNegInt(
       usage['input_tokens'] ?? usage['input'] ?? usage['prompt_tokens'],
     );
     final outTok = _nonNegInt(
       usage['output_tokens'] ?? usage['output'] ?? usage['completion_tokens'],
     );
+    final cacheReadRaw =
+        usage['cacheRead'] ??
+        usage['cache_read_input_tokens'] ??
+        usage['cache_read_tokens'] ??
+        usage['cached_tokens'] ??
+        promptDetails?['cached_tokens'];
+    final cacheWriteRaw =
+        usage['cacheWrite'] ??
+        usage['cache_creation_input_tokens'] ??
+        usage['cache_write_tokens'];
+    final reasoningRaw =
+        usage['reasoning'] ??
+        usage['reasoning_tokens'] ??
+        usage['thinking_tokens'] ??
+        outputDetails?['reasoning_tokens'];
+    final cacheRead = _nonNegIntOrNull(cacheReadRaw);
+    final cacheWrite = _nonNegIntOrNull(cacheWriteRaw);
+    final reasoning = _nonNegIntOrNull(reasoningRaw);
     final cost = _extractCost(decoded, msg, usage);
-    if (inTok == 0 && outTok == 0 && cost == null) continue;
+    if (inTok == 0 &&
+        outTok == 0 &&
+        (cacheRead == null || cacheRead == 0) &&
+        (cacheWrite == null || cacheWrite == 0) &&
+        (reasoning == null || reasoning == 0) &&
+        cost == null) {
+      continue;
+    }
 
     sawUsage = true;
     totalIn += inTok;
     totalOut += outTok;
+    if (cacheRead != null) {
+      sawCacheRead = true;
+      totalCacheRead += cacheRead;
+    }
+    if (cacheWrite != null) {
+      sawCacheWrite = true;
+      totalCacheWrite += cacheWrite;
+    }
+    if (reasoning != null) {
+      sawReasoning = true;
+      totalReasoning += reasoning;
+    }
     if (cost != null) {
       hasCost = true;
       totalCost += cost;
@@ -207,13 +288,23 @@ _ParsedSessionUsage? _parseSessionFile(File file) {
   }
 
   if (!sawUsage || minSec == null || maxSec == null) return null;
-  if (totalIn == 0 && totalOut == 0 && !hasCost) return null;
+  if (totalIn == 0 &&
+      totalOut == 0 &&
+      totalCacheRead == 0 &&
+      totalCacheWrite == 0 &&
+      totalReasoning == 0 &&
+      !hasCost) {
+    return null;
+  }
 
   return _ParsedSessionUsage(
     startSec: minSec,
     endSec: maxSec,
     inputTokens: totalIn,
     outputTokens: totalOut,
+    cacheReadTokens: sawCacheRead ? totalCacheRead : null,
+    cacheWriteTokens: sawCacheWrite ? totalCacheWrite : null,
+    reasoningTokens: sawReasoning ? totalReasoning : null,
     costUsd: hasCost && totalCost > 0
         ? double.parse(totalCost.toStringAsFixed(6))
         : null,
@@ -254,6 +345,11 @@ double? _extractCost(Map root, Map? msg, Map usage) {
 int _nonNegInt(Object? value) {
   if (value is int && value >= 0 && value < 1000000000000) return value;
   return 0;
+}
+
+int? _nonNegIntOrNull(Object? value) {
+  if (value is int && value >= 0 && value < 1000000000000) return value;
+  return null;
 }
 
 int? _parseTsSec(Object? raw) {

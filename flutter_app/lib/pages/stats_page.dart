@@ -4,6 +4,7 @@ import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 import '../app_state.dart';
 import '../i18n.dart';
 import '../widgets/group_visuals.dart';
+import '../widgets/impact_dialogs.dart';
 
 /// Stats page: 7d / 30d / all selector, KPI cards, stacked daily bar chart,
 /// and breakdowns by agent, topic, and payment type.
@@ -24,7 +25,17 @@ class StatsPage extends StatelessWidget {
     final activeSeconds = (totals['active_seconds'] as num?)?.toInt() ?? 0;
     final inTok = totals['input_tokens'] as int?;
     final outTok = totals['output_tokens'] as int?;
+    final cacheReadTok = totals['cache_read_tokens'] as int?;
+    final cacheWriteTok = totals['cache_write_tokens'] as int?;
+    final reasoningTok = totals['reasoning_tokens'] as int?;
+    final worksWithTokens = (totals['works_with_tokens'] as num?)?.toInt() ?? 0;
     final costUsd = (totals['cost_usd'] as num?)?.toDouble();
+    final hasAnyTokens =
+        inTok != null ||
+        outTok != null ||
+        cacheReadTok != null ||
+        cacheWriteTok != null ||
+        reasoningTok != null;
 
     final byAgent = (stats['by_agent'] as List? ?? const []).cast<Map<String, Object?>>();
     final byTopic = (stats['by_topic'] as List? ?? const []).cast<Map<String, Object?>>();
@@ -36,9 +47,28 @@ class StatsPage extends StatelessWidget {
     final trend = (stats['group_trend'] as List? ?? const []).cast<Map<String, Object?>>();
     final groupAgent = (stats['group_agent'] as List? ?? const []).cast<Map<String, Object?>>();
     final colorByGroup = state.statsColorBy == 'group';
-    final chart = colorByGroup
-        ? _groupDailyBars(dailyRaw, barCount, state)
-        : computeDailyBars(dailyRaw, barCount);
+    final effectiveMetric = state.isDeveloperMode ? state.statsMetric : 'time';
+    final metricChart = _buildMetricBars(
+      dailyRaw,
+      barCount,
+      state,
+      metric: effectiveMetric,
+      colorByGroup: colorByGroup,
+    );
+    final chartTitle = switch (effectiveMetric) {
+      'tokens' =>
+        state.statsPeriod == 'all'
+            ? i18n.tr('dailyTokensLast30')
+            : i18n.tr('dailyTokens'),
+      'cost' =>
+        state.statsPeriod == 'all'
+            ? i18n.tr('dailyCostLast30')
+            : i18n.tr('dailyCost'),
+      _ =>
+        state.statsPeriod == 'all'
+            ? i18n.tr('dailyActivityLast30')
+            : i18n.tr('dailyActivity'),
+    };
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -50,11 +80,22 @@ class StatsPage extends StatelessWidget {
             label: i18n.tr('kpiTime'),
             value: i18n.formatDuration(activeSeconds),
           ),
-          if (state.isDeveloperMode && (inTok != null || outTok != null))
+          if (state.isDeveloperMode && hasAnyTokens)
             _KpiCard(
+              key: const ValueKey('stats-kpi-tokens'),
               label: i18n.tr('kpiTokens'),
               value: _formatTokenPair(inTok, outTok),
-              tooltip: _formatTokenPairExact(inTok, outTok),
+              subtitle: i18n.tr('statsTokenCoverage', [worksWithTokens, worksCount]),
+              tooltip: _formatTokenPairExact(
+                inTok,
+                outTok,
+                i18n: i18n,
+                cacheReadTok: cacheReadTok,
+                cacheWriteTok: cacheWriteTok,
+                reasoningTok: reasoningTok,
+                worksWithTokens: worksWithTokens,
+                worksCount: worksCount,
+              ),
             ),
           if (state.isDeveloperMode && costUsd != null)
             _KpiCard(
@@ -177,49 +218,102 @@ class StatsPage extends StatelessWidget {
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
                               child: Text(
-                                state.statsPeriod == 'all'
-                                    ? i18n.tr('dailyActivityLast30')
-                                    : i18n.tr('dailyActivity'),
+                                chartTitle,
                                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
-                            SegmentedButton<String>(
-                              key: const ValueKey('stats-colour-toggle'),
-                              showSelectedIcon: false,
-                              style: const ButtonStyle(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              segments: [
-                                ButtonSegment(
-                                  value: 'agent',
-                                  label: Text(i18n.tr('colourByAgent')),
-                                ),
-                                ButtonSegment(
-                                  value: 'group',
-                                  label: Text(i18n.tr('colourByGroup')),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (state.isDeveloperMode)
+                                  SegmentedButton<String>(
+                                    key: const ValueKey('stats-metric-toggle'),
+                                    showSelectedIcon: false,
+                                    style: const ButtonStyle(
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    segments: [
+                                      ButtonSegment(
+                                        value: 'time',
+                                        label: Text(i18n.tr('statsMetricTime')),
+                                      ),
+                                      ButtonSegment(
+                                        value: 'tokens',
+                                        label: Text(i18n.tr('statsMetricTokens')),
+                                      ),
+                                      ButtonSegment(
+                                        value: 'cost',
+                                        label: Text(i18n.tr('statsMetricCost')),
+                                      ),
+                                    ],
+                                    selected: {effectiveMetric},
+                                    onSelectionChanged: (sel) =>
+                                        state.setStatsMetric(sel.first),
+                                  ),
+                                SegmentedButton<String>(
+                                  key: const ValueKey('stats-colour-toggle'),
+                                  showSelectedIcon: false,
+                                  style: const ButtonStyle(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  segments: [
+                                    ButtonSegment(
+                                      value: 'agent',
+                                      label: Text(i18n.tr('colourByAgent')),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'group',
+                                      label: Text(i18n.tr('colourByGroup')),
+                                    ),
+                                  ],
+                                  selected: {state.statsColorBy},
+                                  onSelectionChanged: (sel) =>
+                                      state.setStatsColorBy(sel.first),
                                 ),
                               ],
-                              selected: {state.statsColorBy},
-                              onSelectionChanged: (sel) =>
-                                  state.setStatsColorBy(sel.first),
                             ),
                           ],
                         ),
                         const SizedBox(height: 12),
                         SizedBox(
                           height: 140,
-                          child: _DailyBarChart(
-                            bars: chart.bars,
-                            maxSeconds: chart.maxSeconds,
-                            i18n: i18n,
-                          ),
+                          child: effectiveMetric != 'time' && metricChart.maxValue <= 0
+                              ? Center(
+                                  key: const ValueKey('stats-metric-empty'),
+                                  child: Text(
+                                    effectiveMetric == 'tokens'
+                                        ? i18n.tr('statsNoReportedTokens')
+                                        : i18n.tr('statsNoReportedCost'),
+                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                )
+                              : _DailyBarChart(
+                                  bars: metricChart.bars,
+                                  maxValue: metricChart.maxValue,
+                                  formatValue: (v) =>
+                                      _formatMetricValue(v, effectiveMetric, i18n),
+                                  i18n: i18n,
+                                  onSelectDay: state.openHistoryForDay,
+                                ),
                         ),
                       ],
                     ),
                   ),
                 ),
+                if (state.isDeveloperMode && state.impactEstimatesOn) ...[
+                  const SizedBox(height: 12),
+                  _ImpactEstimateCard(
+                    key: const ValueKey('stats-impact-card'),
+                    estimate: estimateImpact(totals, state.impactFactors),
+                    state: state,
+                  ),
+                ],
                 const SizedBox(height: 16),
                 if (wide)
                   Row(
@@ -268,10 +362,17 @@ class StatsPage extends StatelessWidget {
 }
 
 class _KpiCard extends StatelessWidget {
-  const _KpiCard({required this.label, required this.value, this.tooltip});
+  const _KpiCard({
+    super.key,
+    required this.label,
+    required this.value,
+    this.subtitle,
+    this.tooltip,
+  });
 
   final String label;
   final String value;
+  final String? subtitle;
   final String? tooltip;
 
   @override
@@ -296,6 +397,17 @@ class _KpiCard extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
+            if (subtitle != null && subtitle!.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                subtitle!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -304,21 +416,193 @@ class _KpiCard extends StatelessWidget {
   }
 }
 
+class _ImpactEstimateCard extends StatelessWidget {
+  const _ImpactEstimateCard({
+    super.key,
+    required this.estimate,
+    required this.state,
+  });
+
+  final ImpactEstimate estimate;
+  final AppState state;
+
+  String _fmtEnergy(double wh) {
+    if (wh >= 1000) return '${(wh / 1000).toStringAsFixed(2)} kWh';
+    if (wh == 0) return '0 Wh';
+    if (wh < 0.1) return '${wh.toStringAsFixed(3)} Wh';
+    if (wh < 10) return '${wh.toStringAsFixed(2)} Wh';
+    return '${wh.toStringAsFixed(1)} Wh';
+  }
+
+  String _fmtWater(double ml) {
+    if (ml >= 1000) return '${(ml / 1000).toStringAsFixed(2)} L';
+    if (ml == 0) return '0 mL';
+    if (ml < 0.1) return '${ml.toStringAsFixed(3)} mL';
+    if (ml < 10) return '${ml.toStringAsFixed(2)} mL';
+    return '${ml.toStringAsFixed(1)} mL';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i18n = state.i18n;
+    final scheme = Theme.of(context).colorScheme;
+
+    Widget tile(String label, String mid, String range) {
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              mid,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            Text(
+              range,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  i18n.tr('impactCardTitle'),
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('stats-impact-sources-btn'),
+                  onPressed: () => openImpactSourcesDialog(context, state),
+                  icon: const Icon(Icons.menu_book_outlined, size: 15),
+                  label: Text(i18n.tr('impactSourcesBtn')),
+                ),
+              ],
+            ),
+            Text(
+              i18n.tr('impactCoverage', [
+                estimate.coveredWorks,
+                estimate.totalWorks,
+              ]),
+              key: const ValueKey('stats-impact-coverage'),
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (!estimate.hasEstimate)
+              Text(
+                i18n.tr('impactNoCoveredTokens'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (context, box) {
+                  final wide = box.maxWidth >= 560;
+                  final tiles = [
+                    tile(
+                      i18n.tr('impactEnergyLabel'),
+                      _fmtEnergy(estimate.energyWh.mid),
+                      '${_fmtEnergy(estimate.energyWh.low)}–${_fmtEnergy(estimate.energyWh.high)}',
+                    ),
+                    tile(
+                      i18n.tr('impactDirectWaterLabel'),
+                      _fmtWater(estimate.directWaterMl.mid),
+                      '${_fmtWater(estimate.directWaterMl.low)}–${_fmtWater(estimate.directWaterMl.high)}',
+                    ),
+                    tile(
+                      i18n.tr('impactIndirectWaterLabel'),
+                      _fmtWater(estimate.indirectWaterMl.mid),
+                      '${_fmtWater(estimate.indirectWaterMl.low)}–${_fmtWater(estimate.indirectWaterMl.high)}',
+                    ),
+                  ];
+                  if (wide) {
+                    return Row(
+                      children: [
+                        for (var i = 0; i < tiles.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(child: tiles[i]),
+                        ],
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < tiles.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 6),
+                        tiles[i],
+                      ],
+                    ],
+                  );
+                },
+              ),
+            const SizedBox(height: 8),
+            Text(
+              i18n.tr('impactDisclaimer', [estimate.factorVersion]),
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontSize: 10.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _DailyBarChart extends StatelessWidget {
   const _DailyBarChart({
     required this.bars,
-    required this.maxSeconds,
+    required this.maxValue,
+    required this.formatValue,
     required this.i18n,
+    this.onSelectDay,
   });
 
-  final List<DailyBarEntry> bars;
-  final int maxSeconds;
+  final List<_MetricBarEntry> bars;
+  final double maxValue;
+  final String Function(double value) formatValue;
   final AiMonitorI18n i18n;
+  final void Function(String day)? onSelectDay;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final denom = maxSeconds > 0 ? maxSeconds : 1;
+    final denom = maxValue > 0 ? maxValue : 1.0;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -326,55 +610,72 @@ class _DailyBarChart extends StatelessWidget {
           Expanded(
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: bars.length > 14 ? 1.5 : 4),
-              child: Tooltip(
-                message: '${bars[i].day}: ${i18n.formatDuration(bars[i].total)}',
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        child: bars[i].total == 0
-                            ? Container(
-                                height: 3,
-                                decoration: BoxDecoration(
-                                  color: scheme.outlineVariant.withValues(alpha: 0.4),
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              )
-                            : FractionallySizedBox(
-                                heightFactor: (bars[i].total / denom).clamp(0.06, 1.0),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      for (final part in bars[i].parts)
-                                        Expanded(
-                                          flex: part.seconds > 0 ? part.seconds : 1,
-                                          child: Container(color: Color(part.colorValue)),
-                                        ),
-                                    ],
+              child: Builder(
+                builder: (context) {
+                  final bar = bars[i];
+                  final clickable = bar.total > 0 && onSelectDay != null;
+                  final tip = clickable
+                      ? '${bar.day}: ${formatValue(bar.total)}\n${i18n.tr('statsBarOpenDayHint')}'
+                      : '${bar.day}: ${formatValue(bar.total)}';
+                  final content = Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: bar.total <= 0
+                              ? Container(
+                                  height: 3,
+                                  decoration: BoxDecoration(
+                                    color: scheme.outlineVariant.withValues(alpha: 0.4),
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                )
+                              : FractionallySizedBox(
+                                  heightFactor: (bar.total / denom).clamp(0.06, 1.0),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        for (final part in bar.parts)
+                                          Expanded(
+                                            flex: part.flexWeight > 0 ? part.flexWeight : 1,
+                                            child: Container(color: Color(part.colorValue)),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                      ),
-                    ),
-                    if (bars.length <= 7 || i == 0 || i == bars.length - 1 || i % 7 == 0) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        bars[i].day.length >= 10 ? bars[i].day.substring(5) : bars[i].day,
-                        maxLines: 1,
-                        overflow: TextOverflow.clip,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontSize: 10,
-                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                    ] else
-                      const SizedBox(height: 18),
-                  ],
-                ),
+                      if (bars.length <= 7 || i == 0 || i == bars.length - 1 || i % 7 == 0) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          bar.day.length >= 10 ? bar.day.substring(5) : bar.day,
+                          maxLines: 1,
+                          overflow: TextOverflow.clip,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ] else
+                        const SizedBox(height: 18),
+                    ],
+                  );
+                  return Tooltip(
+                    message: tip,
+                    child: clickable
+                        ? InkWell(
+                            key: ValueKey('stats-day-bar-${bar.day}'),
+                            borderRadius: BorderRadius.circular(4),
+                            onTap: () => onSelectDay!(bar.day),
+                            child: content,
+                          )
+                        : content,
+                  );
+                },
               ),
             ),
           ),
@@ -657,10 +958,34 @@ String _formatTokenPair(int? inTok, int? outTok) {
   return '$inStr in / $outStr out';
 }
 
-String _formatTokenPairExact(int? inTok, int? outTok) {
+String _formatTokenPairExact(
+  int? inTok,
+  int? outTok, {
+  AiMonitorI18n? i18n,
+  int? cacheReadTok,
+  int? cacheWriteTok,
+  int? reasoningTok,
+  int? worksWithTokens,
+  int? worksCount,
+}) {
   final inStr = inTok == null ? 'not reported' : '$inTok';
   final outStr = outTok == null ? 'not reported' : '$outTok';
-  return '$inStr in / $outStr out';
+  final lines = <String>['$inStr in / $outStr out'];
+  if (i18n != null && (cacheReadTok != null || cacheWriteTok != null)) {
+    lines.add(
+      i18n.tr('statsTokensCacheExact', [
+        cacheReadTok?.toString() ?? 'not reported',
+        cacheWriteTok?.toString() ?? 'not reported',
+      ]),
+    );
+  }
+  if (i18n != null && reasoningTok != null) {
+    lines.add(i18n.tr('statsTokensReasoningExact', [reasoningTok]));
+  }
+  if (i18n != null && worksWithTokens != null && worksCount != null) {
+    lines.add(i18n.tr('statsTokenCoverage', [worksWithTokens, worksCount]));
+  }
+  return lines.join('\n');
 }
 
 String _topicMetricsText({
@@ -832,6 +1157,113 @@ class _BillingBreakdownCard extends StatelessWidget {
 }
 
 /// Daily bars coloured by topic group (from `daily[].by_group`).
+typedef _MetricBarPart = ({String key, double value, int flexWeight, int colorValue});
+typedef _MetricBarEntry = ({String day, double total, List<_MetricBarPart> parts});
+
+String _formatMetricValue(double value, String metric, AiMonitorI18n i18n) {
+  return switch (metric) {
+    'tokens' => value <= 0 ? '0 tok' : _formatCompactTokens(value.round()),
+    'cost' =>
+      value <= 0 ? '\$0.00' : '\$${value.toStringAsFixed(value < 0.01 ? 4 : 2)}',
+    _ => i18n.formatDuration(value.round()),
+  };
+}
+
+({List<_MetricBarEntry> bars, double maxValue}) _buildMetricBars(
+  List<Map<String, Object?>> daily,
+  int count,
+  AppState state, {
+  required String metric,
+  required bool colorByGroup,
+}) {
+  if (metric == 'time') {
+    final timeChart = colorByGroup
+        ? _groupDailyBars(daily, count, state)
+        : computeDailyBars(daily, count);
+    return (
+      bars: timeChart.bars
+          .map(
+            (b) => (
+              day: b.day,
+              total: b.total.toDouble(),
+              parts: b.parts
+                  .map(
+                    (p) => (
+                      key: p.agent,
+                      value: p.seconds.toDouble(),
+                      flexWeight: p.seconds > 0 ? p.seconds : 1,
+                      colorValue: p.colorValue,
+                    ),
+                  )
+                  .toList(),
+            ),
+          )
+          .toList(),
+      maxValue: timeChart.maxSeconds.toDouble(),
+    );
+  }
+
+  final isCost = metric == 'cost';
+  final totalKey = isCost ? 'cost_usd' : 'tokens';
+  final breakdownKey = isCost
+      ? (colorByGroup ? 'cost_by_group' : 'cost_by_agent')
+      : (colorByGroup ? 'tokens_by_group' : 'tokens_by_agent');
+  final slice = daily.length > count ? daily.sublist(daily.length - count) : daily;
+  final order = state.groupIdsWithUncategorised;
+  var maxVal = 0.0;
+  final bars = <_MetricBarEntry>[];
+
+  for (final d in slice) {
+    final raw = d[breakdownKey];
+    final parts = <_MetricBarPart>[];
+    if (raw is Map) {
+      final keys = raw.keys.map((k) => k.toString()).toList();
+      if (colorByGroup) {
+        keys.sort((a, b) => order.indexOf(a).compareTo(order.indexOf(b)));
+        for (final id in keys.reversed) {
+          final v = raw[id];
+          final numVal = v is num && v.isFinite && v > 0 ? v.toDouble() : 0.0;
+          if (numVal > 0) {
+            final weight = isCost
+                ? (numVal * 1000000).round().clamp(1, 1000000000)
+                : numVal.round().clamp(1, 1000000000);
+            parts.add((
+              key: id,
+              value: numVal,
+              flexWeight: weight,
+              colorValue: state.groupColorValue(id),
+            ));
+          }
+        }
+      } else {
+        keys.sort();
+        for (final agent in keys) {
+          final v = raw[agent];
+          final numVal = v is num && v.isFinite && v > 0 ? v.toDouble() : 0.0;
+          if (numVal > 0) {
+            final weight = isCost
+                ? (numVal * 1000000).round().clamp(1, 1000000000)
+                : numVal.round().clamp(1, 1000000000);
+            parts.add((
+              key: agent,
+              value: numVal,
+              flexWeight: weight,
+              colorValue: agentColorValue(agent),
+            ));
+          }
+        }
+      }
+    }
+    final rawTotal = d[totalKey];
+    final total = rawTotal is num && rawTotal.isFinite && rawTotal > 0
+        ? rawTotal.toDouble()
+        : 0.0;
+    if (total > maxVal) maxVal = total;
+    bars.add((day: (d['day'] ?? '').toString(), total: total, parts: parts));
+  }
+  return (bars: bars, maxValue: maxVal);
+}
+
 ({List<DailyBarEntry> bars, int maxSeconds}) _groupDailyBars(
   List<Map<String, Object?>> daily,
   int count,

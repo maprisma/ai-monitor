@@ -171,6 +171,43 @@ bool agentsReadHistory({
   return cfg != null && identical(cfg['agents_read_history'], true);
 }
 
+/// Whether opt-in energy & water scenario estimates are enabled in
+/// `config.json["impact_estimates_enabled"]`.
+///
+/// Defaults to `false` and fails closed (`false`) on damaged/unsafe config.
+bool impactEstimatesEnabled({
+  Map<String, Object?>? config,
+  bool readDisk = true,
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) {
+  final cfg = config ??
+      (readDisk
+          ? readConfig(
+              configPath: configPath,
+              environment: environment,
+              expectedUid: expectedUid,
+            )
+          : null);
+  return cfg != null && identical(cfg['impact_estimates_enabled'], true);
+}
+
+/// Persist `config.json["impact_estimates_enabled"]` atomically.
+String writeImpactEstimatesEnabled(
+  bool enabled, {
+  String? configPath,
+  Map<String, String>? environment,
+  int? expectedUid,
+}) => writeConfig(
+  (data) {
+    data['impact_estimates_enabled'] = enabled;
+  },
+  configPath: configPath,
+  environment: environment,
+  expectedUid: expectedUid,
+);
+
 /// Configured UI experience mode (`"everyday"` or `"developer"`, default `"everyday"`).
 String uiMode({
   Map<String, Object?>? config,

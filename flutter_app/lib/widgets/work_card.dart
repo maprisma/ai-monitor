@@ -133,12 +133,30 @@ class _WorkCardState extends State<WorkCard> {
     if (!widget.developerMode) return null;
     final inTok = (widget.work['input_tokens'] as num?)?.toInt();
     final outTok = (widget.work['output_tokens'] as num?)?.toInt();
+    final cacheRead = (widget.work['cache_read_tokens'] as num?)?.toInt();
+    final cacheWrite = (widget.work['cache_write_tokens'] as num?)?.toInt();
+    final reasoning = (widget.work['reasoning_tokens'] as num?)?.toInt();
     final cost = (widget.work['cost_usd'] as num?)?.toDouble();
     final parts = <String>[];
     if (inTok != null || outTok != null) {
       final inStr = inTok == null ? '—' : _formatCompactCount(inTok);
       final outStr = outTok == null ? '—' : _formatCompactCount(outTok);
       parts.add('$inStr in / $outStr out');
+    }
+    if (cacheRead != null && cacheRead > 0) {
+      parts.add(
+        widget.i18n.tr('tokensCacheReadShort', [_formatCompactCount(cacheRead)]),
+      );
+    }
+    if (cacheWrite != null && cacheWrite > 0) {
+      parts.add(
+        widget.i18n.tr('tokensCacheWriteShort', [_formatCompactCount(cacheWrite)]),
+      );
+    }
+    if (reasoning != null && reasoning > 0) {
+      parts.add(
+        widget.i18n.tr('tokensReasoningShort', [_formatCompactCount(reasoning)]),
+      );
     }
     if (cost != null && cost.isFinite) {
       parts.add('\$${cost.toStringAsFixed(cost < 0.01 && cost > 0 ? 4 : 2)}');

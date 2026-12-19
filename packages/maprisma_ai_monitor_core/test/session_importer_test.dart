@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -450,6 +451,217 @@ void main() {
       expect(muted['muted'], isTrue);
       expect(muted['created'], isFalse);
       expect(muted['work'], isNull);
+    });
+  });
+
+  group('schema v5 session_links & normalized cache/reasoning tokens', () {
+    late Directory tmp;
+    late String cfgPath;
+    late Store store;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('aim_v5_links_');
+      cfgPath = '${tmp.path}/config.json';
+      store = openStore(
+        dataDir: '${tmp.path}/data',
+        configPath: cfgPath,
+      );
+    });
+
+    tearDown(() {
+      store.close();
+      tmp.deleteSync(recursive: true);
+    });
+
+    test('growing session updates same linked work, uses hashed key, and cascades on delete', () {
+      final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final start = DateTime.fromMillisecondsSinceEpoch(
+        (nowSec - 400) * 1000,
+        isUtc: true,
+      );
+      final w1 = store.log(
+        'Primary overlapping Pi task',
+        'Summary 1.',
+        topic: 'Core',
+        durationMinutes: 6,
+        startedAt: start.toIso8601String(),
+        agent: 'Pi',
+      );
+      final w2 = store.log(
+        'Secondary overlapping Pi task',
+        'Summary 2.',
+        topic: 'Core',
+        durationMinutes: 6,
+        startedAt: start.add(const Duration(seconds: 25)).toIso8601String(),
+        agent: 'Pi',
+      );
+
+      final piDir = Directory('${tmp.path}/.pi/agent/sessions/secret-proj')
+        ..createSync(recursive: true);
+      final sessionFile = File('${piDir.path}/private-session.jsonl');
+      final turn1 = jsonEncode({
+        'timestamp': start.toIso8601String(),
+        'message': {
+          'usage': {
+            'input': 1000,
+            'output': 200,
+            'cacheRead': 4000,
+            'cacheWrite': 500,
+            'reasoning': 150,
+            'cost': {'total': 0.02},
+          },
+        },
+      });
+      sessionFile.writeAsStringSync(turn1);
+
+      final r1 = importLocalSessionUsage(store, homeDir: tmp.path);
+      expect(r1.updatedWorks, 1);
+
+      final fetched1 = store.get(w1['id'])!;
+      expect(fetched1['input_tokens'], 1000);
+      expect(fetched1['output_tokens'], 200);
+      expect(fetched1['cache_read_tokens'], 4000);
+      expect(fetched1['cache_write_tokens'], 500);
+      expect(fetched1['reasoning_tokens'], 150);
+      expect(store.get(w2['id'])!['input_tokens'], isNull);
+
+      // Same unchanged file (mtime & size unchanged) -> skipped.
+      final rSame = importLocalSessionUsage(store, homeDir: tmp.path);
+      expect(rSame.updatedWorks, 0);
+      expect(rSame.sessionsWithUsage, 0);
+
+      // Session grows with a second turn -> updates the SAME work w1, never w2!
+      final turn2 = jsonEncode({
+        'timestamp': start.add(const Duration(seconds: 90)).toIso8601String(),
+        'message': {
+          'usage': {
+            'input': 1200,
+            'output': 250,
+            'cacheRead': 5000,
+            'cacheWrite': 300,
+            'reasoning': 200,
+            'cost': {'total': 0.03},
+          },
+        },
+      });
+      sessionFile.writeAsStringSync('$turn1\n$turn2');
+
+      final r2 = importLocalSessionUsage(store, homeDir: tmp.path);
+      expect(r2.updatedWorks, 1);
+
+      final fetched2 = store.get(w1['id'])!;
+      expect(fetched2['input_tokens'], 2200);
+      expect(fetched2['output_tokens'], 450);
+      expect(fetched2['cache_read_tokens'], 9000);
+      expect(fetched2['cache_write_tokens'], 800);
+      expect(fetched2['reasoning_tokens'], 350);
+      expect(fetched2['cost_usd'], 0.05);
+      expect(store.get(w2['id'])!['input_tokens'], isNull);
+
+      // Verify opaque SHA-256 session_key (no path leak).
+      final db = sqlite3.open(store.dbPath);
+      addTearDown(db.dispose);
+      final linkRows = db.select('SELECT session_key, work_id FROM session_links');
+      expect(linkRows.length, 1);
+      final key = linkRows.first['session_key'] as String;
+      expect(RegExp(r'^[a-f0-9]{64}$').hasMatch(key), isTrue);
+      expect(key.contains('secret-proj'), isFalse);
+      expect(key.contains('private-session'), isFalse);
+
+      // Deleting the work cascades and removes its session_links row.
+      expect(store.deleteFinishedWork(w1['id'], confirm: true), isTrue);
+      expect(db.select('SELECT * FROM session_links'), isEmpty);
+    });
+
+    test('adopts legacy work with matching (in, out) and backfills cache/reasoning tokens', () {
+      final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final start = DateTime.fromMillisecondsSinceEpoch(
+        (nowSec - 300) * 1000,
+        isUtc: true,
+      );
+      final legacy = store.log(
+        'Legacy v4 work',
+        'Had only in/out tokens.',
+        topic: 'Code',
+        durationMinutes: 4,
+        startedAt: start.toIso8601String(),
+        agent: 'Claude Code',
+        inputTokens: 1500,
+        outputTokens: 300,
+      );
+      final neighbor = store.log(
+        'Overlapping neighbor',
+        'Should stay untouched.',
+        topic: 'Code',
+        durationMinutes: 4,
+        startedAt: start.add(const Duration(seconds: 10)).toIso8601String(),
+        agent: 'Claude Code',
+      );
+
+      final claudeDir = Directory('${tmp.path}/.claude/projects/legacy')
+        ..createSync(recursive: true);
+      File('${claudeDir.path}/s.jsonl').writeAsStringSync(jsonEncode({
+        'timestamp': start.toIso8601String(),
+        'message': {
+          'usage': {
+            'input_tokens': 1500,
+            'output_tokens': 300,
+            'cache_read_input_tokens': 6200,
+            'cache_creation_input_tokens': 400,
+            'output_tokens_details': {'reasoning_tokens': 90},
+          },
+        },
+        'total_cost_usd': 0.04,
+      }));
+
+      final res = importLocalSessionUsage(store, homeDir: tmp.path);
+      expect(res.updatedWorks, 1);
+
+      final updated = store.get(legacy['id'])!;
+      expect(updated['cache_read_tokens'], 6200);
+      expect(updated['cache_write_tokens'], 400);
+      expect(updated['reasoning_tokens'], 90);
+      expect(updated['cost_usd'], 0.04);
+      expect(store.get(neighbor['id'])!['input_tokens'], isNull);
+    });
+
+    test('disabled agent drops cache_read, cache_write, and reasoning tokens', () {
+      writeTokenCollection('pi', enabled: false, configPath: cfgPath);
+      final w = store.log(
+        'No tokens',
+        'Done.',
+        agent: 'Pi',
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 40,
+        reasoningTokens: 25,
+      );
+      expect(w['cache_read_tokens'], isNull);
+      expect(w['cache_write_tokens'], isNull);
+      expect(w['reasoning_tokens'], isNull);
+
+      final live = store.start('Live no tokens', agent: 'Pi');
+      final upd = store.update(
+        workId: live['id'],
+        cacheReadTokens: 100,
+        cacheWriteTokens: 20,
+        reasoningTokens: 10,
+      );
+      expect(upd['cache_read_tokens'], isNull);
+      expect(upd['cache_write_tokens'], isNull);
+      expect(upd['reasoning_tokens'], isNull);
+
+      final fin = store.finish(
+        workId: live['id'],
+        summary: 'Done.',
+        cacheReadTokens: 150,
+        cacheWriteTokens: 30,
+        reasoningTokens: 15,
+      );
+      expect(fin['cache_read_tokens'], isNull);
+      expect(fin['cache_write_tokens'], isNull);
+      expect(fin['reasoning_tokens'], isNull);
     });
   });
 }

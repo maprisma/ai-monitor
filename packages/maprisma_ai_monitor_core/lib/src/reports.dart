@@ -36,6 +36,9 @@ const List<String> csvColumns = <String>[
   'output_tokens',
   'cost_usd',
   'outcome',
+  'cache_read_tokens',
+  'cache_write_tokens',
+  'reasoning_tokens',
 ];
 
 final RegExp _controlInlineRe = RegExp(
@@ -248,31 +251,99 @@ Map<String, Object?> todayReport(Store store) {
   };
 }
 
-/// Return works grouped by local day (`YYYY-MM-DD`), newest day first.
-List<Map<String, Object?>> historyReport(
-  Store store, {
-  Object? days = defaultHistoryDays,
-  Object? topic,
-  Object? agent,
-  Object? group,
-  Object? query,
+int _effectiveEndTs(Map<String, Object?> work, int nowTs) {
+  final startTs = _parseIsoTs(work['started_at']) ?? nowTs;
+  final endRaw = work['ended_at'];
+  if (endRaw is String && endRaw.isNotEmpty) {
+    final parsed = _parseIsoTs(endRaw);
+    if (parsed != null) return parsed < startTs ? startTs : parsed;
+  }
+  if (work['status'] == 'paused') {
+    final pausedRef = work['paused_at'] ?? work['updated_at'] ?? work['started_at'];
+    final parsed = _parseIsoTs(pausedRef);
+    if (parsed != null) return parsed < startTs ? startTs : parsed;
+    return startTs;
+  }
+  return nowTs < startTs ? startTs : nowTs;
+}
+
+/// Group raw work maps by local day (`YYYY-MM-DD`), newest day first.
+///
+/// When [exactDay] is provided, every work in [works] is bucketed under that
+/// exact day (so midnight-crossing entries appear under the filtered day).
+/// Otherwise, each entry's `works` list holds entries started on that day, and
+/// `timeline_works` additionally includes midnight-crossing continuations from
+/// earlier days whose span overlaps that local day.
+List<Map<String, Object?>> groupHistoryWorksByDay(
+  List<Map<String, Object?>> works, {
+  String? exactDay,
+  int? nowTs,
 }) {
-  final cleanDays = _validateDays(days, defaultHistoryDays);
-  final works = store.list(
-    days: cleanDays,
-    topic: topic,
-    agent: agent,
-    group: group,
-    query: query,
-    status: 'all',
-    limit: maxListWorks,
-  );
+  final cleanExact = exactDay?.trim();
+  final resolvedNow = nowTs ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+  final normalized = works.map(_normalizeWork).toList();
+
+  int cmpDesc(Map<String, Object?> a, Map<String, Object?> b) {
+    final c1 = (b['started_at'] ?? '').toString().compareTo(
+      (a['started_at'] ?? '').toString(),
+    );
+    if (c1 != 0) return c1;
+    return (b['id'] ?? '').toString().compareTo((a['id'] ?? '').toString());
+  }
+
+  if (cleanExact != null && cleanExact.isNotEmpty) {
+    if (normalized.isEmpty) return <Map<String, Object?>>[];
+    normalized.sort(cmpDesc);
+    return <Map<String, Object?>>[
+      <String, Object?>{
+        'day': cleanExact,
+        'works': normalized,
+        'timeline_works': normalized,
+      },
+    ];
+  }
+
   final buckets = <String, List<Map<String, Object?>>>{};
-  for (final raw in works) {
-    final work = _normalizeWork(raw);
+  final timelineByDay = <String, List<Map<String, Object?>>>{};
+  final timelineSeen = <String, Set<String>>{};
+
+  void addTimeline(String day, Map<String, Object?> work) {
+    final id = (work['id'] ?? '').toString();
+    final seen = timelineSeen.putIfAbsent(day, () => <String>{});
+    if (id.isNotEmpty && !seen.add(id)) return;
+    timelineByDay.putIfAbsent(day, () => <Map<String, Object?>>[]).add(work);
+  }
+
+  for (final work in normalized) {
     final ref = work['started_at'] ?? work['ended_at'] ?? work['updated_at'];
-    final day = _localDay(ref) ?? 'unknown';
-    buckets.putIfAbsent(day, () => <Map<String, Object?>>[]).add(work);
+    final startDay = _localDay(ref) ?? 'unknown';
+    buckets.putIfAbsent(startDay, () => <Map<String, Object?>>[]).add(work);
+    addTimeline(startDay, work);
+  }
+
+  // Carry midnight-crossing spans into subsequent local day timelines already
+  // present in the result set (never duplicating cards in `works`).
+  final existingDays = buckets.keys.where((d) => d != 'unknown').toSet();
+  for (final work in normalized) {
+    final startTs = _parseIsoTs(work['started_at']);
+    if (startTs == null) continue;
+    final startDate = _localDate(startTs);
+    final endTs = _effectiveEndTs(work, resolvedNow);
+    if (endTs <= startTs) continue;
+    final endDate = _localDate(endTs);
+    var cursor = DateTime(startDate.year, startDate.month, startDate.day + 1);
+    var guard = 0;
+    while (!cursor.isAfter(endDate) && guard < 366) {
+      final dayStartTs = cursor.toUtc().millisecondsSinceEpoch ~/ 1000;
+      if (endTs > dayStartTs) {
+        final dayKey = _isoDate(cursor);
+        if (existingDays.contains(dayKey)) {
+          addTimeline(dayKey, work);
+        }
+      }
+      cursor = DateTime(cursor.year, cursor.month, cursor.day + 1);
+      guard++;
+    }
   }
 
   final orderedDays = buckets.keys.toList()
@@ -283,16 +354,48 @@ List<Map<String, Object?>> historyReport(
     });
 
   return orderedDays.map((day) {
-    final dayWorks = buckets[day]!
-      ..sort((a, b) {
-        final c1 = (b['started_at'] ?? '').toString().compareTo(
-          (a['started_at'] ?? '').toString(),
-        );
-        if (c1 != 0) return c1;
-        return (b['id'] ?? '').toString().compareTo((a['id'] ?? '').toString());
-      });
-    return <String, Object?>{'day': day, 'works': dayWorks};
+    final dayWorks = buckets[day]!..sort(cmpDesc);
+    final tWorks = timelineByDay[day] ?? dayWorks;
+    return <String, Object?>{
+      'day': day,
+      'works': dayWorks,
+      'timeline_works': tWorks,
+    };
   }).toList();
+}
+
+/// Return works grouped by local day (`YYYY-MM-DD`), newest day first.
+List<Map<String, Object?>> historyReport(
+  Store store, {
+  Object? days = defaultHistoryDays,
+  Object? day,
+  Object? topic,
+  Object? agent,
+  Object? group,
+  Object? query,
+  String? beforeStartedAt,
+  String? beforeId,
+  int? limit,
+}) {
+  final cleanDays = _validateDays(days, defaultHistoryDays);
+  final cleanDay = day is String && day.trim().isNotEmpty ? day.trim() : null;
+  final works = store.list(
+    days: cleanDays,
+    day: cleanDay,
+    topic: topic,
+    agent: agent,
+    group: group,
+    query: query,
+    status: 'all',
+    limit: limit ?? maxListWorks,
+    beforeStartedAt: beforeStartedAt,
+    beforeId: beforeId,
+  );
+  return groupHistoryWorksByDay(
+    works,
+    exactDay: cleanDay,
+    nowTs: _storeNowTs(store),
+  );
 }
 
 List<Map<String, Object?>> _buildShares(
@@ -400,13 +503,45 @@ List<Map<String, Object?>> _buildDaily(
   final perDayGroup = <String, Map<String, int>>{
     for (final d in calendarDays) d: <String, int>{},
   };
+  final dayTokens = <String, int>{for (final d in calendarDays) d: 0};
+  final perDayTokensAgent = <String, Map<String, int>>{
+    for (final d in calendarDays) d: <String, int>{},
+  };
+  final perDayTokensGroup = <String, Map<String, int>>{
+    for (final d in calendarDays) d: <String, int>{},
+  };
+  final dayCost = <String, double>{for (final d in calendarDays) d: 0.0};
+  final perDayCostAgent = <String, Map<String, double>>{
+    for (final d in calendarDays) d: <String, double>{},
+  };
+  final perDayCostGroup = <String, Map<String, double>>{
+    for (final d in calendarDays) d: <String, double>{},
+  };
   for (final row in rollupRows) {
     if (row['previous'] == true) continue;
     final day = row['day']?.toString();
     if (day == null || !daySet.contains(day)) continue;
     final id = (row['group'] ?? uncategorisedGroupId).toString();
+    final rawAgent = row['agent']?.toString();
+    final agentName = (rawAgent == null || rawAgent.isEmpty) ? 'unknown' : rawAgent;
     final bucket = perDayGroup[day]!;
     bucket[id] = (bucket[id] ?? 0) + _intSeconds(row['active_seconds']);
+
+    final tok = _intSeconds(row['tokens']);
+    if (tok > 0) {
+      dayTokens[day] = dayTokens[day]! + tok;
+      perDayTokensAgent[day]![agentName] =
+          (perDayTokensAgent[day]![agentName] ?? 0) + tok;
+      perDayTokensGroup[day]![id] = (perDayTokensGroup[day]![id] ?? 0) + tok;
+    }
+
+    final cost = _nullableCost(row['cost_usd']);
+    if (cost != null && cost > 0) {
+      dayCost[day] = dayCost[day]! + cost;
+      perDayCostAgent[day]![agentName] =
+          (perDayCostAgent[day]![agentName] ?? 0.0) + cost;
+      perDayCostGroup[day]![id] = (perDayCostGroup[day]![id] ?? 0.0) + cost;
+    }
   }
 
   Map<String, int> sortedPositive(Map<String, int> raw) {
@@ -418,12 +553,29 @@ List<Map<String, Object?>> _buildDaily(
     return <String, int>{for (final e in entries) e.key: e.value};
   }
 
+  Map<String, double> sortedPositiveDouble(Map<String, double> raw) {
+    final entries = raw.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) {
+        final c = b.value.compareTo(a.value);
+        return c != 0 ? c : a.key.compareTo(b.key);
+      });
+    return <String, double>{
+      for (final e in entries) e.key: double.parse(e.value.toStringAsFixed(6)),
+    };
+  }
+
   return calendarDays.map((day) {
     return <String, Object?>{
       'day': day,
       'active_seconds': dayTotals[day]!,
       'by_agent': sortedPositive(perDayAgent[day]!),
       'by_group': sortedPositive(perDayGroup[day]!),
+      'tokens': dayTokens[day]!,
+      'tokens_by_agent': sortedPositive(perDayTokensAgent[day]!),
+      'tokens_by_group': sortedPositive(perDayTokensGroup[day]!),
+      'cost_usd': double.parse(dayCost[day]!.toStringAsFixed(6)),
+      'cost_by_agent': sortedPositiveDouble(perDayCostAgent[day]!),
+      'cost_by_group': sortedPositiveDouble(perDayCostGroup[day]!),
     };
   }).toList();
 }
@@ -500,6 +652,10 @@ Map<String, Object?> statsReport(
     'active_seconds': totalSeconds,
     'input_tokens': _nullableInt(rawTotals['input_tokens']),
     'output_tokens': _nullableInt(rawTotals['output_tokens']),
+    'cache_read_tokens': _nullableInt(rawTotals['cache_read_tokens']),
+    'cache_write_tokens': _nullableInt(rawTotals['cache_write_tokens']),
+    'reasoning_tokens': _nullableInt(rawTotals['reasoning_tokens']),
+    'works_with_tokens': _intSeconds(rawTotals['works_with_tokens']),
     'cost_usd': _nullableCost(rawTotals['cost_usd']),
   };
 
@@ -845,6 +1001,7 @@ String renderCsv(
 String exportReport(
   Store store, {
   Object? days = defaultExportDays,
+  Object? day,
   Object? fmt = 'markdown',
   Object? topic,
   Object? agent,
@@ -860,6 +1017,7 @@ String exportReport(
     throw ReportError('fmt must be "markdown" or "csv".');
   }
   final cleanDays = _validateDays(days, defaultExportDays);
+  final cleanDay = day is String && day.trim().isNotEmpty ? day.trim() : null;
 
   final rawDir = targetDir ?? defaultExportDir(environment: environment);
   String directory;
@@ -880,6 +1038,7 @@ String exportReport(
     final groups = store.topicGroups();
     final works = store.exportWorks(
       days: cleanDays,
+      day: cleanDay,
       topic: topic,
       agent: agent,
       group: group,
@@ -897,6 +1056,7 @@ String exportReport(
     // §8.12: Markdown follows the same range/topic/agent/group filters as CSV.
     final rep = store.report(
       days: cleanDays,
+      day: cleanDay,
       groupBy: 'group',
       topic: topic,
       agent: agent,
@@ -920,6 +1080,7 @@ String exportReport(
     final daysGrouped = historyReport(
       store,
       days: cleanDays,
+      day: cleanDay,
       topic: topic,
       agent: agent,
       group: group,
@@ -927,6 +1088,7 @@ String exportReport(
     );
     final byGroup = (rep['groups'] as List? ?? const []).cast<Map<String, Object?>>();
     final filterBits = <String>[
+      if (cleanDay != null) 'Day: ${_mdInlineCap(cleanDay, cap: 20)}',
       if (topic is String && topic.trim().isNotEmpty) 'Topic: ${_mdInlineCap(topic, cap: 60)}',
       if (agent is String && agent.trim().isNotEmpty) 'Agent: ${_mdInlineCap(agent, cap: 80)}',
       if (group is String && group.isNotEmpty)
@@ -948,10 +1110,11 @@ String exportReport(
     );
   }
   final todayDay = _isoDate(_localDate(nowTs));
+  final fileDay = cleanDay ?? todayDay;
 
   final destPath = p.join(
     directory,
-    'ai-monitor-$todayDay.${fmt == 'csv' ? 'csv' : 'md'}',
+    'ai-monitor-$fileDay.${fmt == 'csv' ? 'csv' : 'md'}',
   );
   final destInfo = fileIdentity(destPath, noFollow: true);
   if (destInfo != null) {

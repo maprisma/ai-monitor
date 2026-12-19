@@ -5,6 +5,7 @@ export 'src/agents.dart';
 export 'src/analyze.dart';
 export 'src/config.dart';
 export 'src/connect.dart';
+export 'src/impact_factors.dart';
 export 'src/json_span.dart';
 export 'src/mcp_server.dart';
 export 'src/model.dart';

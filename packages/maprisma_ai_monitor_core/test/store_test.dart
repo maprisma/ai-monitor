@@ -45,13 +45,13 @@ void main() {
   });
 
   group('File security, permissions, and migrations', () {
-    test('default location, 0700/0600 modes, WAL, user_version=4', () {
+    test('default location, 0700/0600 modes, WAL, user_version=5', () {
       final store = makeStore();
       addTearDown(store.close);
       expect(store.dataDir, dataDir);
       expect(fileIdentity(dataDir, noFollow: true)!.mode & 0xfff, 0x1c0);
       expect(fileIdentity(store.dbPath, noFollow: true)!.mode & 0xfff, 0x180);
-      expect(store.userVersion, 4);
+      expect(store.userVersion, 5);
       store.start('Check WAL');
       final walInfo = fileIdentity('${store.dbPath}-wal', noFollow: true);
       if (walInfo != null) {
@@ -123,7 +123,7 @@ void main() {
       expect(() => store.active(), throwsA(isA<StoreError>()));
     });
 
-    test('additive migrations v1 -> v2 -> v3 -> v4 and forward compatibility with v5', () {
+    test('additive migrations v1 -> v2 -> v3 -> v4 -> v5 and forward compatibility with v6', () {
       // Create a v1 database manually with a legacy raw client name.
       final dir = preparePrivateDir(dataDir);
       final dbPath = prepareDbFiles(dir);
@@ -138,7 +138,7 @@ void main() {
       rawDb.dispose();
 
       final store = makeStore();
-      expect(store.userVersion, 4);
+      expect(store.userVersion, 5);
       final work = store.get('w-1')!;
       expect(work['agent'], 'Claude Code');
       expect(work['billing'], isNull);
@@ -147,31 +147,40 @@ void main() {
       expect(work['git_base_sha'], isNull);
       expect(work['git_head_sha'], isNull);
       expect(work['github_url'], isNull);
+      expect(work['cache_read_tokens'], isNull);
+      expect(work['cache_write_tokens'], isNull);
+      expect(work['reasoning_tokens'], isNull);
       store.close();
 
-      // Upgrade user_version to 5 (simulating a newer future version) and verify open as-is.
+      // Upgrade user_version to 6 (simulating a newer future version) and verify open as-is.
       final futureDb = sqlite3.open(dbPath);
+      expect(
+        futureDb.select(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='session_links'",
+        ),
+        isNotEmpty,
+      );
       futureDb.execute('ALTER TABLE works ADD COLUMN future_col TEXT');
-      futureDb.execute('PRAGMA user_version = 5');
+      futureDb.execute('PRAGMA user_version = 6');
       futureDb.dispose();
 
       final reopened = makeStore();
       addTearDown(reopened.close);
-      expect(reopened.userVersion, 5);
+      expect(reopened.userVersion, 6);
       expect(reopened.get('w-1')!['title'], 'Legacy task');
     });
 
     test('custom migration hook runs additive steps in order', () {
       final ran = <int>[];
       final custom = Map<int, SchemaMigration>.from(defaultMigrations);
-      custom[5] = (db) {
-        ran.add(5);
+      custom[6] = (db) {
+        ran.add(6);
         db.execute('ALTER TABLE works ADD COLUMN extra_test TEXT');
       };
-      final store = makeStore(migrations: custom, targetSchemaVersion: 5);
+      final store = makeStore(migrations: custom, targetSchemaVersion: 6);
       addTearDown(store.close);
-      expect(ran, [5]);
-      expect(store.userVersion, 5);
+      expect(ran, [6]);
+      expect(store.userVersion, 6);
     });
   });
 
@@ -715,6 +724,99 @@ print(json.dumps({"work": w, "counts": counts}))
       expect(summary['pi']!.works, 1);
       expect(summary['pi']!.hasOpen, isFalse);
       expect(summary['pi']!.lastTitle, 'Pi work');
+    });
+
+    test('exact-day filter handles midnight crossing, paused cutoff, exact midnight, and invalid day', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      // Invalid day strings throw StoreError.
+      expect(() => store.list(day: '2026-13-01'), throwsA(isA<StoreError>()));
+      expect(() => store.list(day: '2026-02-30'), throwsA(isA<StoreError>()));
+      expect(() => store.list(day: 'not-a-date'), throwsA(isA<StoreError>()));
+
+      // Local day anchor: 2026-12-10
+      final day1 = DateTime(2026, 12, 10);
+      final day2 = DateTime(2026, 12, 11);
+      final day3 = DateTime(2026, 12, 12);
+      String isoLocal(DateTime d) => d.toUtc().toIso8601String();
+      clockNow = DateTime(2026, 12, 11, 12, 0).toUtc().millisecondsSinceEpoch ~/ 1000;
+
+      // 1) Crosses midnight from day1 23:00 to day2 01:00.
+      final cross = store.log(
+        'Midnight cross',
+        'Spans midnight.',
+        topic: 'Code',
+        agent: 'Pi',
+        durationMinutes: 120,
+        endedAt: isoLocal(DateTime(2026, 12, 11, 1, 0)),
+      );
+      // 2) Ends at exact midnight between day1 and day2 -> belongs only to day1.
+      final exactMid = store.log(
+        'Exact midnight end',
+        'Ends at 00:00.',
+        topic: 'Code',
+        agent: 'Pi',
+        durationMinutes: 60,
+        endedAt: isoLocal(DateTime(2026, 12, 11, 0, 0)),
+      );
+      // 3) Started and paused on day1 -> does NOT leak into day2 or day3.
+      clockNow = DateTime(2026, 12, 10, 14, 0).toUtc().millisecondsSinceEpoch ~/ 1000;
+      final paused = store.start('Paused task', topic: 'Code', agent: 'Pi');
+      clockNow = DateTime(2026, 12, 10, 15, 0).toUtc().millisecondsSinceEpoch ~/ 1000;
+      store.update(workId: paused['id'], status: 'paused');
+      // Advance clock to day3.
+      clockNow = DateTime(2026, 12, 12, 12, 0).toUtc().millisecondsSinceEpoch ~/ 1000;
+
+      String fmt(DateTime d) =>
+          '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+      final idsDay1 = store.list(day: fmt(day1), limit: 50).map((w) => w['id']).toSet();
+      expect(idsDay1, containsAll([cross['id'], exactMid['id'], paused['id']]));
+      expect(store.countWorks(day: fmt(day1)), 3);
+
+      final idsDay2 = store.list(day: fmt(day2), limit: 50).map((w) => w['id']).toSet();
+      expect(idsDay2, contains(cross['id']));
+      expect(idsDay2, isNot(contains(exactMid['id'])));
+      expect(idsDay2, isNot(contains(paused['id'])));
+      expect(store.countWorks(day: fmt(day2)), 1);
+
+      final idsDay3 = store.list(day: fmt(day3), limit: 50).map((w) => w['id']).toSet();
+      expect(idsDay3, isEmpty);
+      expect(store.exportWorks(day: fmt(day2)).length, 1);
+    });
+
+    test('cursor pagination walks >100 rows with identical timestamps without duplicates or gaps', () {
+      final store = makeStore();
+      addTearDown(store.close);
+
+      // Log 105 works sharing the same clockNow (same started_at).
+      final inserted = <String>{};
+      for (var i = 0; i < 105; i++) {
+        final w = store.log('Item $i', 'Done.', topic: 'Batch', agent: 'Pi', durationMinutes: 1);
+        inserted.add(w['id'] as String);
+      }
+
+      expect(() => store.list(beforeStartedAt: '2026-12-10T00:00:00Z'), throwsA(isA<StoreError>()));
+      expect(() => store.list(beforeId: 'w-bad id'), throwsA(isA<StoreError>()));
+
+      final page1 = store.list(days: 7, limit: 100);
+      expect(page1.length, 100);
+      final last1 = page1.last;
+      final page2 = store.list(
+        days: 7,
+        limit: 100,
+        beforeStartedAt: last1['started_at'] as String,
+        beforeId: last1['id'] as String,
+      );
+      expect(page2.length, 5);
+
+      final seen = <String>{
+        for (final w in page1) w['id'] as String,
+        for (final w in page2) w['id'] as String,
+      };
+      expect(seen.length, 105);
+      expect(seen, inserted);
     });
   });
 }

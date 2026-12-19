@@ -360,4 +360,191 @@ void main() {
     expect(recent.first['title'], 'Fresh work');
     expect(recent.first['agent'], 'Pi');
   });
+
+  test('historyReport exact day, midnight timeline carry-over, and exportReport day filename', () {
+    final tempDir = createPrivateTempDirectory(prefix: 'aim-rep-day-');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final dataDir = p.join(tempDir.path, 'data');
+    final configPath = p.join(tempDir.path, 'config.json');
+    final exportDir = p.join(tempDir.path, 'exports');
+    final nowDt = DateTime(2026, 12, 11, 12, 0);
+    final clockNow = nowDt.toUtc().millisecondsSinceEpoch ~/ 1000;
+    final store = openStore(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    addTearDown(store.close);
+
+    // Work starting Dec 10 23:00 and ending Dec 11 01:30.
+    final cross = store.log(
+      'Late deploy',
+      'Crossed midnight.',
+      topic: 'Ops',
+      agent: 'Pi',
+      durationMinutes: 150,
+      endedAt: DateTime(2026, 12, 11, 1, 30).toUtc().toIso8601String(),
+    );
+    // Work on Dec 11 daytime.
+    store.log(
+      'Morning fix',
+      'Fixed bug.',
+      topic: 'Code',
+      agent: 'Claude',
+      durationMinutes: 45,
+      endedAt: DateTime(2026, 12, 11, 10, 0).toUtc().toIso8601String(),
+    );
+
+    final rolling = historyReport(store, days: 7);
+    final dec11 = rolling.firstWhere((d) => d['day'] == '2026-12-11');
+    final dec10 = rolling.firstWhere((d) => d['day'] == '2026-12-10');
+    // Card stays only on its start day (Dec 10), not duplicated on Dec 11.
+    expect((dec10['works'] as List).length, 1);
+    expect((dec11['works'] as List).length, 1);
+    // Dec 11 timeline_works carries over the midnight-crossing work.
+    final t11 = (dec11['timeline_works'] as List).cast<Map<String, Object?>>();
+    expect(t11.map((w) => w['id']), contains(cross['id']));
+
+    // Exact-day filter includes the crossing work directly in works.
+    final exact = historyReport(store, day: '2026-12-11');
+    expect(exact.length, 1);
+    expect(exact.first['day'], '2026-12-11');
+    expect((exact.first['works'] as List).length, 2);
+
+    // exportReport with day names the file after that day and mentions Day filter.
+    final outPath = exportReport(
+      store,
+      day: '2026-12-11',
+      targetDir: exportDir,
+    );
+    expect(p.basename(outPath), 'ai-monitor-2026-12-11.md');
+    final text = File(outPath).readAsStringSync();
+    expect(text, contains('Day: 2026-12-11'));
+    expect(text, contains('Late deploy'));
+  });
+
+  test('statsReport exposes cache/reasoning totals and coverage, CSV appends new columns', () {
+    final tempDir = createPrivateTempDirectory(prefix: 'aim-rep-v5-');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final dataDir = p.join(tempDir.path, 'data');
+    final configPath = p.join(tempDir.path, 'config.json');
+    final exportDir = p.join(tempDir.path, 'exports');
+    final store = openStore(dataDir: dataDir, configPath: configPath);
+    addTearDown(store.close);
+
+    store.log(
+      'With breakdown',
+      'Logged full tokens.',
+      topic: 'Code',
+      agent: 'Pi',
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 5000,
+      cacheWriteTokens: 300,
+      reasoningTokens: 120,
+      costUsd: 0.05,
+    );
+    store.log(
+      'Without tokens',
+      'No token info.',
+      topic: 'Docs',
+      agent: 'Claude',
+    );
+
+    final stats = statsReport(store, period: '7d');
+    final totals = stats['totals'] as Map<String, Object?>;
+    expect(totals['works'], 2);
+    expect(totals['works_with_tokens'], 1);
+    expect(totals['cache_read_tokens'], 5000);
+    expect(totals['cache_write_tokens'], 300);
+    expect(totals['reasoning_tokens'], 120);
+
+    final csvPath = exportReport(
+      store,
+      fmt: 'csv',
+      days: 7,
+      targetDir: exportDir,
+    );
+    final lines = File(csvPath)
+        .readAsStringSync()
+        .split('\r\n')
+        .where((l) => l.isNotEmpty)
+        .toList();
+    expect(lines.first, endsWith(',outcome,cache_read_tokens,cache_write_tokens,reasoning_tokens'));
+    expect(lines.any((l) => l.endsWith(',done,5000,300,120')), isTrue);
+  });
+
+  test('statsReport daily series populates token and cost breakdowns across days, agents, and groups', () {
+    final tempDir = createPrivateTempDirectory(prefix: 'aim-rep-metric-');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final dataDir = p.join(tempDir.path, 'data');
+    final configPath = p.join(tempDir.path, 'config.json');
+    final nowDt = DateTime(2026, 12, 12, 12, 0);
+    final clockNow = nowDt.toUtc().millisecondsSinceEpoch ~/ 1000;
+    final store = openStore(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    addTearDown(store.close);
+
+    // Day 1 (Dec 11): Pi coding + Claude mail.
+    store.log(
+      'Refactor',
+      'Done.',
+      topic: 'Website',
+      agent: 'Pi',
+      durationMinutes: 20,
+      inputTokens: 1000,
+      outputTokens: 200,
+      costUsd: 0.04,
+      endedAt: DateTime(2026, 12, 11, 14, 0).toUtc().toIso8601String(),
+    );
+    store.log(
+      'Reply email',
+      'Done.',
+      topic: 'Email',
+      agent: 'Claude Code',
+      durationMinutes: 10,
+      inputTokens: 500,
+      outputTokens: 100,
+      costUsd: 0.02,
+      endedAt: DateTime(2026, 12, 11, 16, 0).toUtc().toIso8601String(),
+    );
+    // Previous-period row (Dec 1, outside 7d window) must not appear in daily.
+    store.log(
+      'Old task',
+      'Done.',
+      topic: 'Website',
+      agent: 'Pi',
+      durationMinutes: 15,
+      inputTokens: 9999,
+      outputTokens: 999,
+      costUsd: 5.0,
+      endedAt: DateTime(2026, 12, 1, 10, 0).toUtc().toIso8601String(),
+    );
+
+    final stats = statsReport(store, period: '7d');
+    final daily = (stats['daily'] as List).cast<Map<String, Object?>>();
+    final dec11 = daily.firstWhere((d) => d['day'] == '2026-12-11');
+    final dec12 = daily.firstWhere((d) => d['day'] == '2026-12-12');
+
+    expect(dec11['tokens'], 1800);
+    expect(dec11['tokens_by_agent'], {'Pi': 1200, 'Claude Code': 600});
+    expect(dec11['tokens_by_group'], {'coding': 1200, 'mail': 600});
+    expect(dec11['cost_usd'], 0.06);
+    expect(dec11['cost_by_agent'], {'Pi': 0.04, 'Claude Code': 0.02});
+    expect(dec11['cost_by_group'], {'coding': 0.04, 'mail': 0.02});
+
+    expect(dec12['tokens'], 0);
+    expect(dec12['tokens_by_agent'], isEmpty);
+    expect(dec12['cost_usd'], 0.0);
+    expect(dec12['cost_by_group'], isEmpty);
+  });
 }

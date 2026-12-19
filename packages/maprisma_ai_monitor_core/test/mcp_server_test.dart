@@ -611,5 +611,60 @@ void main() {
         expect(call(4, 'work_report', {'group': bad})['isError'], isTrue, reason: bad);
       }
     });
+
+    test('work_update, work_finish, and work_log persist cache and reasoning tokens', () {
+      final server = makeServer();
+      server.startup();
+      addTearDown(server.shutdown);
+
+      Map<String, Object?> call(int id, String name, Map<String, Object?> args) =>
+          server.handleMessage(
+            req(id, 'tools/call', {'name': name, 'arguments': args}),
+          )!['result'] as Map<String, Object?>;
+
+      final started = call(1, 'work_start', {'title': 'Cache test', 'agent': 'Pi'});
+      final wid = (started['structuredContent'] as Map)['id'] as String;
+
+      final updated = call(2, 'work_update', {
+        'work_id': wid,
+        'cache_read_tokens': 1200,
+        'cache_write_tokens': 300,
+        'reasoning_tokens': 80,
+      });
+      expect(updated['isError'], isFalse);
+      final uData = updated['structuredContent'] as Map;
+      expect(uData['cache_read_tokens'], 1200);
+      expect(uData['cache_write_tokens'], 300);
+      expect(uData['reasoning_tokens'], 80);
+
+      final finished = call(3, 'work_finish', {
+        'work_id': wid,
+        'summary': 'Completed cache test.',
+        'cache_read_tokens': 2400,
+        'cache_write_tokens': 400,
+        'reasoning_tokens': 110,
+      });
+      expect(finished['isError'], isFalse);
+      final fData = finished['structuredContent'] as Map;
+      expect(fData['cache_read_tokens'], 2400);
+      expect(fData['cache_write_tokens'], 400);
+      expect(fData['reasoning_tokens'], 110);
+
+      final logged = call(4, 'work_log', {
+        'title': 'Logged cache work',
+        'summary': 'Logged with cache breakdown.',
+        'agent': 'Pi',
+        'input_tokens': 500,
+        'output_tokens': 100,
+        'cache_read_tokens': 3000,
+        'cache_write_tokens': 250,
+        'reasoning_tokens': 95,
+      });
+      expect(logged['isError'], isFalse);
+      final lData = logged['structuredContent'] as Map;
+      expect(lData['cache_read_tokens'], 3000);
+      expect(lData['cache_write_tokens'], 250);
+      expect(lData['reasoning_tokens'], 95);
+    });
   });
 }

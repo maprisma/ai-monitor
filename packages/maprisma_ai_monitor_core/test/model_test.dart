@@ -334,5 +334,61 @@ void main() {
       expect(zeroClusters[0].share, closeTo(0.5, 0.0001));
       expect(zeroClusters[1].share, closeTo(0.5, 0.0001));
     });
+
+    test('computeDayBlocks stops paused works at paused_at, clips midnight, and flags 3+ overlaps', () {
+      final day = '2026-12-10';
+      final nowMs = DateTime(2026, 12, 10, 20, 0).millisecondsSinceEpoch;
+      final works = <Map<String, Object?>>[
+        // Paused task: 08:00 to 09:00 (must NOT extend to 20:00).
+        {
+          'id': 'w-paused',
+          'agent': 'Pi',
+          'status': 'paused',
+          'started_at': DateTime(2026, 12, 10, 8, 0).toUtc().toIso8601String(),
+          'paused_at': DateTime(2026, 12, 10, 9, 0).toUtc().toIso8601String(),
+          'ended_at': null,
+        },
+        // Three simultaneously overlapping tasks (12:00 - 14:00).
+        {
+          'id': 'w-a',
+          'agent': 'Pi',
+          'status': 'done',
+          'started_at': DateTime(2026, 12, 10, 12, 0).toUtc().toIso8601String(),
+          'ended_at': DateTime(2026, 12, 10, 14, 0).toUtc().toIso8601String(),
+        },
+        {
+          'id': 'w-b',
+          'agent': 'Claude',
+          'status': 'done',
+          'started_at': DateTime(2026, 12, 10, 12, 30).toUtc().toIso8601String(),
+          'ended_at': DateTime(2026, 12, 10, 14, 0).toUtc().toIso8601String(),
+        },
+        {
+          'id': 'w-c',
+          'agent': 'Gemini',
+          'status': 'done',
+          'started_at': DateTime(2026, 12, 10, 13, 0).toUtc().toIso8601String(),
+          'ended_at': DateTime(2026, 12, 10, 14, 0).toUtc().toIso8601String(),
+        },
+        // Ended at exact 00:00:00 of Dec 10 -> skipped.
+        {
+          'id': 'w-prev-end',
+          'agent': 'Pi',
+          'status': 'done',
+          'started_at': DateTime(2026, 12, 9, 23, 0).toUtc().toIso8601String(),
+          'ended_at': DateTime(2026, 12, 10, 0, 0).toUtc().toIso8601String(),
+        },
+      ];
+
+      final blocks = computeDayBlocks(works, day, nowMs, splitLanes: true);
+      expect(blocks.any((b) => b.work['id'] == 'w-prev-end'), isFalse);
+
+      final pausedBlk = blocks.firstWhere((b) => b.work['id'] == 'w-paused');
+      expect(pausedBlk.toMs, DateTime(2026, 12, 10, 9, 0).millisecondsSinceEpoch);
+
+      final overflowCount = blocks.where((b) => b.overflowed).length;
+      expect(overflowCount, 1);
+      expect(blocks.firstWhere((b) => b.work['id'] == 'w-c').overflowed, isTrue);
+    });
   });
 }

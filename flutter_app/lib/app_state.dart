@@ -108,6 +108,13 @@ class AppState extends ChangeNotifier {
   // Settings & Topics state
   String experienceMode = defaultUiMode;
   bool get isDeveloperMode => experienceMode == 'developer';
+  bool impactEstimatesOn = false;
+  ImpactFactorTable impactFactors = defaultImpactFactorTable();
+  bool impactFactorsCustom = false;
+  bool impactFactorsCanRollback = false;
+  String? impactFactorsProblem;
+  String? impactMessage;
+  bool impactError = false;
   int? retentionDays = defaultRetentionDays;
   bool allowAgentsReadHistory = false;
   String? settingsProblem;
@@ -139,6 +146,7 @@ class AppState extends ChangeNotifier {
 
   // History page state
   int historyDays = 30;
+  String? historyDay;
   String? historyTopic;
   String? historyAgent;
   String? historyGroup;
@@ -146,9 +154,17 @@ class AppState extends ChangeNotifier {
   bool sortOpen = false;
   List<Map<String, Object?>> uncategorisedTopics = const [];
   List<Map<String, Object?>> historyDaysData = const [];
+  List<Map<String, Object?>> _historyWorks = <Map<String, Object?>>[];
+  int _historyLoadedPages = 1;
+  String? _historyCursorStartedAt;
+  String? _historyCursorId;
   int historyShownCount = 0;
   int historyTotalCount = 0;
   bool get historyTruncated => historyTotalCount > historyShownCount;
+  bool get historyHasMore =>
+      _historyCursorStartedAt != null &&
+      _historyCursorId != null &&
+      historyTotalCount > historyShownCount;
   int historySearchFocusTick = 0;
   List<String> knownTopics = const [];
   List<String> knownAgents = const [];
@@ -159,6 +175,9 @@ class AppState extends ChangeNotifier {
 
   /// Daily chart colouring: `agent` or `group` (remembered in the UI prefs).
   String statsColorBy = 'agent';
+
+  /// Daily chart metric in Developer mode: `time`, `tokens`, or `cost`.
+  String statsMetric = 'time';
 
   /// F12 screenshot shortcut: disabled by default, persisted in UI prefs.
   bool screenshotKey = false;
@@ -325,6 +344,10 @@ class AppState extends ChangeNotifier {
       }
       final colorBy = prefs['stats_color_by'];
       if (colorBy == 'group' || colorBy == 'agent') statsColorBy = colorBy as String;
+      final metric = prefs['stats_metric'];
+      if (metric == 'time' || metric == 'tokens' || metric == 'cost') {
+        statsMetric = metric as String;
+      }
       screenshotKey = prefs['screenshot_key'] == true;
       final rawSkin = prefs[skinKey];
       skinSetting = normalizeAppSkin(rawSkin is String ? rawSkin : null);
@@ -712,6 +735,18 @@ class AppState extends ChangeNotifier {
       environment: _environment,
     );
     experienceMode = uiMode(configPath: _configPath, environment: _environment);
+    impactEstimatesOn = impactEstimatesEnabled(
+      configPath: _configPath,
+      environment: _environment,
+    );
+    final impactSnap = readImpactFactors(
+      configDir: _configPath != null ? File(_configPath).parent.path : null,
+      environment: _environment,
+    );
+    impactFactors = impactSnap.table;
+    impactFactorsCustom = impactSnap.isCustom;
+    impactFactorsCanRollback = impactSnap.canRollback;
+    impactFactorsProblem = impactSnap.problem;
     final snap = readSettings(configPath: _configPath, environment: _environment);
     retentionDays = snap.retentionDays;
     allowAgentsReadHistory = snap.agentsReadHistory;
@@ -756,31 +791,81 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _reloadHistory() {
+  void _reloadHistory({bool resetPagination = false}) {
     final s = _store;
     if (s == null) return;
+    if (resetPagination) {
+      _historyLoadedPages = 1;
+    }
     try {
       final trimmedQuery = historyQuery.trim();
-      historyDaysData = historyReport(
-        s,
-        days: historyDays,
-        topic: historyTopic,
-        agent: historyAgent,
-        group: historyGroup,
-        query: trimmedQuery.isEmpty ? null : trimmedQuery,
+      final queryArg = trimmedQuery.isEmpty ? null : trimmedQuery;
+      final pagesToFetch = _historyLoadedPages.clamp(1, 20);
+      final collected = <Map<String, Object?>>[];
+      final seenIds = <String>{};
+      String? cursorStartedAt;
+      String? cursorId;
+      var hasNextPage = false;
+
+      for (var page = 0; page < pagesToFetch; page++) {
+        final rows = s.list(
+          days: historyDays,
+          day: historyDay,
+          topic: historyTopic,
+          agent: historyAgent,
+          group: historyGroup,
+          query: queryArg,
+          status: 'all',
+          limit: maxListWorks,
+          beforeStartedAt: cursorStartedAt,
+          beforeId: cursorId,
+        );
+        for (final row in rows) {
+          final id = (row['id'] ?? '').toString();
+          if (id.isNotEmpty && !seenIds.add(id)) continue;
+          collected.add(row);
+        }
+        if (rows.length < maxListWorks) {
+          cursorStartedAt = null;
+          cursorId = null;
+          hasNextPage = false;
+          break;
+        }
+        final last = rows.last;
+        final nextStarted = last['started_at']?.toString();
+        final nextId = last['id']?.toString();
+        if (nextStarted == null ||
+            nextStarted.isEmpty ||
+            nextId == null ||
+            nextId.isEmpty) {
+          cursorStartedAt = null;
+          cursorId = null;
+          hasNextPage = false;
+          break;
+        }
+        cursorStartedAt = nextStarted;
+        cursorId = nextId;
+        hasNextPage = true;
+      }
+
+      _historyWorks = collected;
+      _historyCursorStartedAt = hasNextPage ? cursorStartedAt : null;
+      _historyCursorId = hasNextPage ? cursorId : null;
+      historyDaysData = groupHistoryWorksByDay(
+        _historyWorks,
+        exactDay: historyDay,
+        nowTs: nowMs ~/ 1000,
       );
-      final shown = historyDaysData.fold<int>(
-        0,
-        (sum, day) => sum + ((day['works'] as List?)?.length ?? 0),
-      );
+      final shown = _historyWorks.length;
       historyShownCount = shown;
       try {
         historyTotalCount = s.countWorks(
           days: historyDays,
+          day: historyDay,
           topic: historyTopic,
           agent: historyAgent,
           group: historyGroup,
-          query: trimmedQuery.isEmpty ? null : trimmedQuery,
+          query: queryArg,
         );
       } on Object {
         historyTotalCount = shown;
@@ -796,6 +881,81 @@ class AppState extends ChangeNotifier {
       if (uncategorisedTopics.isEmpty) sortOpen = false;
       knownTopics = collectFilterValues(historyDaysData, 'topic', knownTopics);
       knownAgents = collectFilterValues(historyDaysData, 'agent', knownAgents);
+    } on Object {
+      // Keep prior view on transient busy error.
+    }
+  }
+
+  /// Append the next cursor page of History entries using the active filters.
+  void loadMoreHistory() {
+    final s = _store;
+    final beforeStartedAt = _historyCursorStartedAt;
+    final beforeId = _historyCursorId;
+    if (s == null ||
+        beforeStartedAt == null ||
+        beforeId == null ||
+        !historyHasMore) {
+      return;
+    }
+    try {
+      final trimmedQuery = historyQuery.trim();
+      final queryArg = trimmedQuery.isEmpty ? null : trimmedQuery;
+      final rows = s.list(
+        days: historyDays,
+        day: historyDay,
+        topic: historyTopic,
+        agent: historyAgent,
+        group: historyGroup,
+        query: queryArg,
+        status: 'all',
+        limit: maxListWorks,
+        beforeStartedAt: beforeStartedAt,
+        beforeId: beforeId,
+      );
+      final seenIds = <String>{
+        for (final w in _historyWorks) (w['id'] ?? '').toString(),
+      }..remove('');
+      final added = <Map<String, Object?>>[];
+      for (final row in rows) {
+        final id = (row['id'] ?? '').toString();
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+        added.add(row);
+      }
+      if (added.isEmpty) {
+        _historyCursorStartedAt = null;
+        _historyCursorId = null;
+        notifyListeners();
+        return;
+      }
+      _historyWorks = <Map<String, Object?>>[..._historyWorks, ...added];
+      _historyLoadedPages++;
+      if (rows.length < maxListWorks) {
+        _historyCursorStartedAt = null;
+        _historyCursorId = null;
+      } else {
+        final last = rows.last;
+        final nextStarted = last['started_at']?.toString();
+        final nextId = last['id']?.toString();
+        if (nextStarted == null ||
+            nextStarted.isEmpty ||
+            nextId == null ||
+            nextId.isEmpty) {
+          _historyCursorStartedAt = null;
+          _historyCursorId = null;
+        } else {
+          _historyCursorStartedAt = nextStarted;
+          _historyCursorId = nextId;
+        }
+      }
+      historyDaysData = groupHistoryWorksByDay(
+        _historyWorks,
+        exactDay: historyDay,
+        nowTs: nowMs ~/ 1000,
+      );
+      historyShownCount = _historyWorks.length;
+      knownTopics = collectFilterValues(historyDaysData, 'topic', knownTopics);
+      knownAgents = collectFilterValues(historyDaysData, 'agent', knownAgents);
+      notifyListeners();
     } on Object {
       // Keep prior view on transient busy error.
     }
@@ -1389,6 +1549,8 @@ class AppState extends ChangeNotifier {
 
   void setHistoryFilters({
     int? days,
+    String? day,
+    bool clearDay = false,
     String? topic,
     bool clearTopic = false,
     String? agent,
@@ -1398,7 +1560,15 @@ class AppState extends ChangeNotifier {
     String? query,
     bool clearQuery = false,
   }) {
-    if (days != null) historyDays = days;
+    if (days != null) {
+      historyDays = days;
+      if (day == null) historyDay = null;
+    }
+    if (clearDay) {
+      historyDay = null;
+    } else if (day != null) {
+      historyDay = day;
+    }
     if (clearGroup) {
       historyGroup = null;
     } else if (group != null) {
@@ -1419,7 +1589,26 @@ class AppState extends ChangeNotifier {
     } else if (query != null) {
       historyQuery = query;
     }
-    _reloadHistory();
+    _reloadHistory(resetPagination: true);
+    notifyListeners();
+  }
+
+  /// Switch to the History page filtered to an exact local day (`YYYY-MM-DD`).
+  void openHistoryForDay(String day) {
+    final clean = day.trim();
+    if (clean.isEmpty) return;
+    historyDay = clean;
+    tab = MonitorTab.history;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) => p['last_tab'] = MonitorTab.history.name, _environment);
+    }
+    if (settingsOpen) _closeGroupEditors();
+    settingsOpen = false;
+    helpOpen = false;
+    sortOpen = false;
+    historyMessage = null;
+    clearConfirmPrompts();
+    _reloadHistory(resetPagination: true);
     notifyListeners();
   }
 
@@ -1463,6 +1652,7 @@ class AppState extends ChangeNotifier {
       final path = exportReport(
         s,
         days: historyDays,
+        day: historyDay,
         topic: historyTopic,
         agent: historyAgent,
         group: historyGroup,
@@ -1758,6 +1948,125 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setStatsMetric(String metric) {
+    if (metric != 'time' && metric != 'tokens' && metric != 'cost') return;
+    statsMetric = metric;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) => p['stats_metric'] = metric, _environment);
+    }
+    notifyListeners();
+  }
+
+  String? get _impactConfigDir =>
+      _configPath != null ? File(_configPath).parent.path : null;
+
+  void setImpactEstimatesOn(bool enabled) {
+    try {
+      writeImpactEstimatesEnabled(
+        enabled,
+        configPath: _configPath,
+        environment: _environment,
+      );
+      impactEstimatesOn = enabled;
+      settingsError = false;
+      settingsMessage = i18n.tr('settingsSaved');
+    } on SettingsError catch (e) {
+      settingsError = true;
+      settingsMessage = e.message;
+    } on Object catch (e) {
+      settingsError = true;
+      settingsMessage = e.toString();
+    }
+    notifyListeners();
+  }
+
+  ({ImpactFactorTable table, List<String> diff}) previewImpactFactorJson(
+    String rawJson,
+  ) {
+    final parsed = parseImpactFactorJson(rawJson);
+    return (table: parsed, diff: diffImpactFactors(impactFactors, parsed));
+  }
+
+  ({ImpactFactorTable table, List<String> diff}) previewImpactFactorFile(
+    String filePath,
+  ) {
+    final parsed = loadImpactFactorFileForImport(filePath);
+    return (table: parsed, diff: diffImpactFactors(impactFactors, parsed));
+  }
+
+  bool applyImpactFactorTable(ImpactFactorTable next) {
+    try {
+      applyImpactFactors(
+        next,
+        configDir: _impactConfigDir,
+        environment: _environment,
+      );
+      _reloadSettingsAndTopics();
+      impactError = false;
+      impactMessage = i18n.tr('impactApplied', [next.version]);
+      notifyListeners();
+      return true;
+    } on ImpactFactorError catch (e) {
+      impactError = true;
+      impactMessage = e.message;
+      notifyListeners();
+      return false;
+    } on Object catch (e) {
+      impactError = true;
+      impactMessage = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  bool rollbackImpactFactorTable() {
+    try {
+      final restored = rollbackImpactFactors(
+        configDir: _impactConfigDir,
+        environment: _environment,
+      );
+      _reloadSettingsAndTopics();
+      impactError = false;
+      impactMessage = i18n.tr('impactRolledBack', [restored.version]);
+      notifyListeners();
+      return true;
+    } on ImpactFactorError catch (e) {
+      impactError = true;
+      impactMessage = e.message;
+      notifyListeners();
+      return false;
+    } on Object catch (e) {
+      impactError = true;
+      impactMessage = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  bool resetImpactFactorTable() {
+    try {
+      resetImpactFactors(
+        configDir: _impactConfigDir,
+        environment: _environment,
+      );
+      _reloadSettingsAndTopics();
+      impactError = false;
+      impactMessage = i18n.tr('impactResetDone');
+      notifyListeners();
+      return true;
+    } on ImpactFactorError catch (e) {
+      impactError = true;
+      impactMessage = e.message;
+      notifyListeners();
+      return false;
+    } on Object catch (e) {
+      impactError = true;
+      impactMessage = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Save the History view (same filters) as CSV in Documents/AI Monitor.
   void exportHistoryCsv({String? targetDir}) {
     final s = _store;
@@ -1767,6 +2076,7 @@ class AppState extends ChangeNotifier {
       final path = exportReport(
         s,
         days: historyDays,
+        day: historyDay,
         fmt: 'csv',
         topic: historyTopic,
         agent: historyAgent,

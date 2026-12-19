@@ -223,20 +223,26 @@ final class DayTimelineBlock {
     required this.to,
     required this.colorValue,
     required this.work,
+    this.fromMs = 0,
+    this.toMs = 0,
     this.lane = 0,
     this.lanes = 1,
+    this.overflowed = false,
   });
 
   final double from; // 0.0..1.0
   final double to; // 0.0..1.0
   final int colorValue;
   final Map<String, Object?> work;
+  final int fromMs;
+  final int toMs;
   int lane;
   int lanes;
+  bool overflowed;
 }
 
 /// Compute 24-hour timeline blocks for one local day (`"YYYY-MM-DD"`), optionally
-/// placing overlapping works into up to 2 lanes.
+/// placing overlapping works into up to 2 lanes and marking overflowed 3+ overlaps.
 List<DayTimelineBlock> computeDayBlocks(
   List<Map<String, Object?>> works,
   String day,
@@ -262,12 +268,20 @@ List<DayTimelineBlock> computeDayBlocks(
     final a = DateTime.tryParse(startRaw);
     if (a == null) continue;
     final endRaw = w['ended_at'];
-    final b = endRaw is String ? (DateTime.tryParse(endRaw) ?? DateTime.fromMillisecondsSinceEpoch(nowMs)) : DateTime.fromMillisecondsSinceEpoch(nowMs);
+    final DateTime b;
+    if (endRaw is String && endRaw.isNotEmpty) {
+      b = DateTime.tryParse(endRaw) ?? DateTime.fromMillisecondsSinceEpoch(nowMs);
+    } else if (w['status'] == 'paused') {
+      final pausedRef = w['paused_at'] ?? w['updated_at'] ?? startRaw;
+      b = (pausedRef is String ? DateTime.tryParse(pausedRef) : null) ?? a;
+    } else {
+      b = DateTime.fromMillisecondsSinceEpoch(nowMs);
+    }
     final aMs = a.millisecondsSinceEpoch;
     final bMs = math.max(b.millisecondsSinceEpoch, aMs);
+    if (bMs < start || aMs >= end || (aMs < start && bMs <= start)) continue;
     final fromMs = math.max(start, aMs);
     final toMs = math.min(end, bMs);
-    if (toMs < start || fromMs > end) continue;
     final f = (fromMs - start) / span;
     final t = math.min(1.0, math.max(f + 0.004, (toMs - start) / span));
     out.add(
@@ -276,6 +290,8 @@ List<DayTimelineBlock> computeDayBlocks(
         to: t,
         colorValue: agentColorValue(w['agent']),
         work: w,
+        fromMs: fromMs,
+        toMs: toMs,
       ),
     );
   }
@@ -295,6 +311,7 @@ List<DayTimelineBlock> computeDayBlocks(
     } else if (ends[1] <= blk.from) {
       lane = 1;
     } else {
+      blk.overflowed = true;
       lane = ends[1] < ends[0] ? 1 : 0;
     }
     blk.lane = lane;

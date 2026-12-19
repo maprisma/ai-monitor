@@ -25,7 +25,7 @@ import 'sanitize.dart';
 import 'topic_groups.dart';
 import 'topics.dart';
 
-const int schemaVersion = 4;
+const int schemaVersion = 5;
 const int minReadOnlySchemaVersion = 3;
 const int busyTimeoutMs = 5000;
 const int notesPerWork = 50;
@@ -83,6 +83,9 @@ const List<String> _publicColumns = <String>[
   'paused_at',
   'input_tokens',
   'output_tokens',
+  'cache_read_tokens',
+  'cache_write_tokens',
+  'reasoning_tokens',
   'cost_usd',
   'billing',
   'billing_plan',
@@ -94,7 +97,36 @@ const List<String> _publicColumns = <String>[
 ];
 
 final RegExp _workIdRe = RegExp(r'^[A-Za-z0-9._:\-]{1,64}$');
+final RegExp _dayRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+final RegExp _sessionKeyRe = RegExp(r'^[A-Za-z0-9._:\-]{8,128}$');
 final Random _secureRandom = Random.secure();
+
+({String day, String startIso, String endIso})? _parseLocalDayBounds(
+  Object? rawDay,
+) {
+  if (rawDay == null) return null;
+  if (rawDay is! String) {
+    throw StoreError('day must be YYYY-MM-DD.');
+  }
+  final clean = rawDay.trim();
+  if (!_dayRe.hasMatch(clean)) {
+    throw StoreError('day must be YYYY-MM-DD.');
+  }
+  final parts = clean.split('-');
+  final y = int.parse(parts[0]);
+  final m = int.parse(parts[1]);
+  final d = int.parse(parts[2]);
+  final startLocal = DateTime(y, m, d);
+  if (startLocal.year != y || startLocal.month != m || startLocal.day != d) {
+    throw StoreError('day must be YYYY-MM-DD.');
+  }
+  final endLocal = DateTime(y, m, d + 1);
+  return (
+    day: clean,
+    startIso: _isoUtc(startLocal.toUtc().millisecondsSinceEpoch ~/ 1000),
+    endIso: _isoUtc(endLocal.toUtc().millisecondsSinceEpoch ~/ 1000),
+  );
+}
 
 /// Signature for additive schema migrations.
 typedef SchemaMigration = void Function(Database db);
@@ -114,6 +146,7 @@ final Map<int, SchemaMigration> defaultMigrations =
       2: _migrateTo2,
       3: _migrateTo3,
       4: _migrateTo4,
+      5: _migrateTo5,
     });
 
 void _migrateTo1(Database db) {
@@ -198,6 +231,39 @@ void _migrateTo4(Database db) {
       db.execute('ALTER TABLE works ADD COLUMN $col TEXT');
     }
   }
+}
+
+void _migrateTo5(Database db) {
+  final cols = db
+      .select('PRAGMA table_info(works)')
+      .map((r) => r['name']?.toString())
+      .toSet();
+  for (final col in const [
+    'cache_read_tokens',
+    'cache_write_tokens',
+    'reasoning_tokens',
+  ]) {
+    if (!cols.contains(col)) {
+      db.execute('ALTER TABLE works ADD COLUMN $col INTEGER');
+    }
+  }
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS session_links (
+      session_key TEXT PRIMARY KEY,
+      agent TEXT NOT NULL,
+      work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cache_read_tokens INTEGER,
+      cache_write_tokens INTEGER,
+      reasoning_tokens INTEGER,
+      cost_usd REAL,
+      file_mtime_ms INTEGER,
+      file_size INTEGER,
+      updated_at TEXT NOT NULL
+    )
+  ''');
+  db.execute('CREATE INDEX IF NOT EXISTS session_links_work ON session_links(work_id)');
 }
 
 void _normalizeAgents(Database db) {
@@ -835,6 +901,9 @@ class Store {
     Object? addTags,
     Object? inputTokens,
     Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
     Object? costUsd,
     Object? ownerPid,
     Object? ownerStarttime,
@@ -846,6 +915,9 @@ class Store {
     }
     final inTok = _parseTokens('input_tokens', inputTokens);
     final outTok = _parseTokens('output_tokens', outputTokens);
+    final cacheReadTok = _parseTokens('cache_read_tokens', cacheReadTokens);
+    final cacheWriteTok = _parseTokens('cache_write_tokens', cacheWriteTokens);
+    final reasoningTok = _parseTokens('reasoning_tokens', reasoningTokens);
     final cost = _parseCost(costUsd);
     final cleanTitle = title != null
         ? sanitizeText(title, fieldCaps['title']!)
@@ -914,6 +986,21 @@ class Store {
       }
       if (collectTokens && inTok != null) sets['input_tokens'] = inTok;
       if (collectTokens && outTok != null) sets['output_tokens'] = outTok;
+      if (collectTokens &&
+          cacheReadTok != null &&
+          _worksColumns.contains('cache_read_tokens')) {
+        sets['cache_read_tokens'] = cacheReadTok;
+      }
+      if (collectTokens &&
+          cacheWriteTok != null &&
+          _worksColumns.contains('cache_write_tokens')) {
+        sets['cache_write_tokens'] = cacheWriteTok;
+      }
+      if (collectTokens &&
+          reasoningTok != null &&
+          _worksColumns.contains('reasoning_tokens')) {
+        sets['reasoning_tokens'] = reasoningTok;
+      }
       if (collectTokens && cost != null) sets['cost_usd'] = cost;
 
       String? statusNote;
@@ -948,6 +1035,9 @@ class Store {
     Object? durationMinutes,
     Object? inputTokens,
     Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
     Object? costUsd,
     Object? ownerPid,
     Object? ownerStarttime,
@@ -974,6 +1064,9 @@ class Store {
     final overrideSeconds = _parseDurationSeconds(durationMinutes);
     final inTok = _parseTokens('input_tokens', inputTokens);
     final outTok = _parseTokens('output_tokens', outputTokens);
+    final cacheReadTok = _parseTokens('cache_read_tokens', cacheReadTokens);
+    final cacheWriteTok = _parseTokens('cache_write_tokens', cacheWriteTokens);
+    final reasoningTok = _parseTokens('reasoning_tokens', reasoningTokens);
     final cost = _parseCost(costUsd);
     final newHighlights = highlights != null
         ? sanitizeList(highlights, fieldCaps['highlight']!, maxHighlights)
@@ -1009,6 +1102,21 @@ class Store {
       }
       if (collectTokens && inTok != null) sets['input_tokens'] = inTok;
       if (collectTokens && outTok != null) sets['output_tokens'] = outTok;
+      if (collectTokens &&
+          cacheReadTok != null &&
+          _worksColumns.contains('cache_read_tokens')) {
+        sets['cache_read_tokens'] = cacheReadTok;
+      }
+      if (collectTokens &&
+          cacheWriteTok != null &&
+          _worksColumns.contains('cache_write_tokens')) {
+        sets['cache_write_tokens'] = cacheWriteTok;
+      }
+      if (collectTokens &&
+          reasoningTok != null &&
+          _worksColumns.contains('reasoning_tokens')) {
+        sets['reasoning_tokens'] = reasoningTok;
+      }
       if (collectTokens && cost != null) sets['cost_usd'] = cost;
       if (repoName != null) {
         final cleanRn = sanitizeText(repoName, fieldCaps['repo_name']!);
@@ -1058,6 +1166,9 @@ class Store {
     Object? tags,
     Object? inputTokens,
     Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
     Object? costUsd,
     Object? repoName,
     Object? repoBranch,
@@ -1093,6 +1204,9 @@ class Store {
     final duration = _parseDurationSeconds(durationMinutes ?? 5)!;
     final inTok = _parseTokens('input_tokens', inputTokens);
     final outTok = _parseTokens('output_tokens', outputTokens);
+    final cacheReadTok = _parseTokens('cache_read_tokens', cacheReadTokens);
+    final cacheWriteTok = _parseTokens('cache_write_tokens', cacheWriteTokens);
+    final reasoningTok = _parseTokens('reasoning_tokens', reasoningTokens);
     final cost = _parseCost(costUsd);
     final now = _now();
 
@@ -1185,6 +1299,12 @@ class Store {
         'paused_at': null,
         'input_tokens': collectTokens ? inTok : null,
         'output_tokens': collectTokens ? outTok : null,
+        if (_worksColumns.contains('cache_read_tokens'))
+          'cache_read_tokens': collectTokens ? cacheReadTok : null,
+        if (_worksColumns.contains('cache_write_tokens'))
+          'cache_write_tokens': collectTokens ? cacheWriteTok : null,
+        if (_worksColumns.contains('reasoning_tokens'))
+          'reasoning_tokens': collectTokens ? reasoningTok : null,
         'cost_usd': collectTokens ? cost : null,
         'owner_pid': null,
         'owner_starttime': null,
@@ -1223,6 +1343,290 @@ class Store {
     return tLabel.isNotEmpty && tLabel == cLabel;
   }
 
+  bool _hasSessionLinksTable(Database db) => db
+      .select(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_links' LIMIT 1",
+      )
+      .isNotEmpty;
+
+  /// Return stored `(file_mtime_ms, file_size)` for [sessionKey], or `null`.
+  ({int? mtimeMs, int? size})? sessionLinkMeta(String sessionKey) => _guard((db) {
+    if (!_sessionKeyRe.hasMatch(sessionKey)) return null;
+    if (!_hasSessionLinksTable(db)) return null;
+    final rows = db.select(
+      'SELECT file_mtime_ms, file_size FROM session_links WHERE session_key = ?',
+      [sessionKey],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    return (
+      mtimeMs: (row['file_mtime_ms'] as num?)?.toInt(),
+      size: (row['file_size'] as num?)?.toInt(),
+    );
+  });
+
+  /// Persist session-level usage linked by an opaque [sessionKey] so growing
+  /// multi-turn sessions update their assigned work instead of duplicating or
+  /// drifting across overlapping tasks.
+  Map<String, Object?>? attachSessionUsage({
+    required String sessionKey,
+    required String agent,
+    required int startSec,
+    required int endSec,
+    Object? inputTokens,
+    Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
+    Object? costUsd,
+    int? fileMtimeMs,
+    int? fileSize,
+    int toleranceSec = 120,
+  }) => _guard((db) {
+    if (!_sessionKeyRe.hasMatch(sessionKey)) return null;
+    final inTok = _parseTokens('input_tokens', inputTokens);
+    final outTok = _parseTokens('output_tokens', outputTokens);
+    final cacheReadTok = _parseTokens('cache_read_tokens', cacheReadTokens);
+    final cacheWriteTok = _parseTokens('cache_write_tokens', cacheWriteTokens);
+    final reasoningTok = _parseTokens('reasoning_tokens', reasoningTokens);
+    final cost = _parseCost(costUsd);
+    if (inTok == null &&
+        outTok == null &&
+        cacheReadTok == null &&
+        cacheWriteTok == null &&
+        reasoningTok == null &&
+        cost == null) {
+      return null;
+    }
+
+    final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
+    if (cleanAgentRaw.isEmpty) return null;
+    if (!isTokenCollectionEnabled(cleanAgentRaw)) return null;
+
+    if (!_hasSessionLinksTable(db)) {
+      return attachUsageByWindow(
+        agent: cleanAgentRaw,
+        startSec: startSec,
+        endSec: endSec,
+        inputTokens: inTok,
+        outputTokens: outTok,
+        cacheReadTokens: cacheReadTok,
+        cacheWriteTokens: cacheWriteTok,
+        reasoningTokens: reasoningTok,
+        costUsd: cost,
+        toleranceSec: toleranceSec,
+      );
+    }
+
+    final agentSlug = agentKey(cleanAgentRaw) ?? normalizeAgentSlug(cleanAgentRaw) ?? cleanAgentRaw.toLowerCase();
+    final lo = startSec <= endSec ? startSec : endSec;
+    final hi = startSec <= endSec ? endSec : startSec;
+    final loIso = _isoUtc(lo - toleranceSec);
+    final hiIso = _isoUtc(hi + toleranceSec);
+    final now = _now();
+    final ts = _isoUtc(now);
+
+    Map<String, Object?>? applyAggregated(Database conn, String workId) {
+      final agg = conn.select(
+        'SELECT '
+        'SUM(input_tokens) AS itok, '
+        'SUM(output_tokens) AS otok, '
+        'SUM(cache_read_tokens) AS crtok, '
+        'SUM(cache_write_tokens) AS cwtok, '
+        'SUM(reasoning_tokens) AS rtok, '
+        'SUM(cost_usd) AS cost '
+        'FROM session_links WHERE work_id = ?',
+        [workId],
+      ).first;
+      final sets = <String, Object?>{'updated_at': ts};
+      if (agg['itok'] is num) sets['input_tokens'] = (agg['itok'] as num).toInt();
+      if (agg['otok'] is num) sets['output_tokens'] = (agg['otok'] as num).toInt();
+      if (_worksColumns.contains('cache_read_tokens') && agg['crtok'] is num) {
+        sets['cache_read_tokens'] = (agg['crtok'] as num).toInt();
+      }
+      if (_worksColumns.contains('cache_write_tokens') && agg['cwtok'] is num) {
+        sets['cache_write_tokens'] = (agg['cwtok'] as num).toInt();
+      }
+      if (_worksColumns.contains('reasoning_tokens') && agg['rtok'] is num) {
+        sets['reasoning_tokens'] = (agg['rtok'] as num).toInt();
+      }
+      if (agg['cost'] is num && (agg['cost'] as num).isFinite) {
+        sets['cost_usd'] = double.parse((agg['cost'] as num).toDouble().toStringAsFixed(6));
+      }
+      final assignments = sets.keys.map((k) => '$k = ?').join(', ');
+      conn.execute(
+        'UPDATE works SET $assignments WHERE id = ?',
+        [...sets.values, workId],
+      );
+      final updated = _row(conn, workId);
+      return updated == null ? null : _workMap(updated, now);
+    }
+
+    Map<String, Object?>? result;
+    _tx(db, (conn) {
+      final existingRows = conn.select(
+        'SELECT * FROM session_links WHERE session_key = ?',
+        [sessionKey],
+      );
+      if (existingRows.isNotEmpty) {
+        final link = existingRows.first;
+        final workId = link['work_id'] as String;
+        final workRow = _row(conn, workId);
+        if (workRow != null) {
+          final sameUsage =
+              link['input_tokens'] == inTok &&
+              link['output_tokens'] == outTok &&
+              link['cache_read_tokens'] == cacheReadTok &&
+              link['cache_write_tokens'] == cacheWriteTok &&
+              link['reasoning_tokens'] == reasoningTok &&
+              link['cost_usd'] == cost;
+          if (sameUsage) {
+            if (link['file_mtime_ms'] != fileMtimeMs ||
+                link['file_size'] != fileSize) {
+              conn.execute(
+                'UPDATE session_links SET file_mtime_ms = ?, file_size = ?, updated_at = ? '
+                'WHERE session_key = ?',
+                [fileMtimeMs, fileSize, ts, sessionKey],
+              );
+            }
+            return;
+          }
+          conn.execute(
+            'UPDATE session_links SET '
+            'input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, '
+            'cache_write_tokens = ?, reasoning_tokens = ?, cost_usd = ?, '
+            'file_mtime_ms = ?, file_size = ?, updated_at = ? '
+            'WHERE session_key = ?',
+            [
+              inTok,
+              outTok,
+              cacheReadTok,
+              cacheWriteTok,
+              reasoningTok,
+              cost,
+              fileMtimeMs,
+              fileSize,
+              ts,
+              sessionKey,
+            ],
+          );
+          result = applyAggregated(conn, workId);
+          return;
+        }
+        // Stale link whose work was removed: clean up and fall through to match.
+        conn.execute('DELETE FROM session_links WHERE session_key = ?', [sessionKey]);
+      }
+
+      final windowRows = conn.select(
+        'SELECT * FROM works '
+        "WHERE COALESCE(client, '') != ? "
+        'AND started_at <= ? AND COALESCE(ended_at, updated_at) >= ? '
+        'ORDER BY started_at DESC LIMIT 100',
+        [manualEntryClient, hiIso, loIso],
+      );
+      final candidates = windowRows
+          .where((row) => _sameCanonicalAgent(cleanAgentRaw, row['agent'] ?? row['client']))
+          .toList();
+      if (candidates.isEmpty) return;
+
+      // Legacy adoption: if a work already has the exact same (in, out) totals
+      // and is not already claimed by another session link, adopt it and
+      // backfill any newly captured cache/reasoning/cost fields.
+      for (final row in candidates) {
+        final sameInOut =
+            row['input_tokens'] == inTok && row['output_tokens'] == outTok;
+        final costOk = cost == null || row['cost_usd'] == null || row['cost_usd'] == cost;
+        if (!sameInOut || !costOk) continue;
+        final workId = row['id'] as String;
+        final linked = conn.select(
+          'SELECT COUNT(*) AS c FROM session_links WHERE work_id = ?',
+          [workId],
+        ).first['c'] as int;
+        if (linked > 0) continue;
+
+        conn.execute(
+          'INSERT INTO session_links '
+          '(session_key, agent, work_id, input_tokens, output_tokens, '
+          'cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, '
+          'file_mtime_ms, file_size, updated_at) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [
+            sessionKey,
+            agentSlug,
+            workId,
+            inTok,
+            outTok,
+            cacheReadTok,
+            cacheWriteTok,
+            reasoningTok,
+            cost,
+            fileMtimeMs,
+            fileSize,
+            ts,
+          ],
+        );
+        final needsBackfill =
+            (_worksColumns.contains('cache_read_tokens') &&
+                row['cache_read_tokens'] == null &&
+                cacheReadTok != null) ||
+            (_worksColumns.contains('cache_write_tokens') &&
+                row['cache_write_tokens'] == null &&
+                cacheWriteTok != null) ||
+            (_worksColumns.contains('reasoning_tokens') &&
+                row['reasoning_tokens'] == null &&
+                reasoningTok != null) ||
+            (row['cost_usd'] == null && cost != null);
+        if (needsBackfill) {
+          result = applyAggregated(conn, workId);
+        }
+        return;
+      }
+
+      // Fresh match: pick closest overlapping work with no tokens yet.
+      final targetMid = (lo + hi) ~/ 2;
+      Row? best;
+      var bestDist = 1 << 60;
+      for (final row in candidates) {
+        if (row['input_tokens'] != null || row['output_tokens'] != null) continue;
+        final wStart = _parseIsoUtc(row['started_at']?.toString()) ?? lo;
+        final wEnd =
+            _parseIsoUtc((row['ended_at'] ?? row['updated_at'])?.toString()) ?? wStart;
+        final dist = (((wStart + wEnd) ~/ 2) - targetMid).abs();
+        if (best == null || dist < bestDist) {
+          best = row;
+          bestDist = dist;
+        }
+      }
+      if (best == null) return;
+
+      final workId = best['id'] as String;
+      conn.execute(
+        'INSERT INTO session_links '
+        '(session_key, agent, work_id, input_tokens, output_tokens, '
+        'cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, '
+        'file_mtime_ms, file_size, updated_at) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          sessionKey,
+          agentSlug,
+          workId,
+          inTok,
+          outTok,
+          cacheReadTok,
+          cacheWriteTok,
+          reasoningTok,
+          cost,
+          fileMtimeMs,
+          fileSize,
+          ts,
+        ],
+      );
+      result = applyAggregated(conn, workId);
+    });
+    if (result != null) _fixWalModes();
+    return result;
+  });
+
   /// Attach reported token/cost usage to an existing work whose active window
   /// overlaps `[startSec, endSec]` for [agent]. Returns the updated work map
   /// or `null` if no matching work needed an update.
@@ -1232,14 +1636,27 @@ class Store {
     required int endSec,
     Object? inputTokens,
     Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
     Object? costUsd,
     int toleranceSec = 120,
     bool overwrite = false,
   }) => _guard((db) {
     final inTok = _parseTokens('input_tokens', inputTokens);
     final outTok = _parseTokens('output_tokens', outputTokens);
+    final cacheReadTok = _parseTokens('cache_read_tokens', cacheReadTokens);
+    final cacheWriteTok = _parseTokens('cache_write_tokens', cacheWriteTokens);
+    final reasoningTok = _parseTokens('reasoning_tokens', reasoningTokens);
     final cost = _parseCost(costUsd);
-    if (inTok == null && outTok == null && cost == null) return null;
+    if (inTok == null &&
+        outTok == null &&
+        cacheReadTok == null &&
+        cacheWriteTok == null &&
+        reasoningTok == null &&
+        cost == null) {
+      return null;
+    }
 
     final cleanAgentRaw = sanitizeText(agent, fieldCaps['agent']!);
     if (cleanAgentRaw.isEmpty) return null;
@@ -1301,6 +1718,21 @@ class Store {
     if (outTok != null && (overwrite || best['output_tokens'] == null)) {
       sets['output_tokens'] = outTok;
     }
+    if (cacheReadTok != null &&
+        _worksColumns.contains('cache_read_tokens') &&
+        (overwrite || best['cache_read_tokens'] == null)) {
+      sets['cache_read_tokens'] = cacheReadTok;
+    }
+    if (cacheWriteTok != null &&
+        _worksColumns.contains('cache_write_tokens') &&
+        (overwrite || best['cache_write_tokens'] == null)) {
+      sets['cache_write_tokens'] = cacheWriteTok;
+    }
+    if (reasoningTok != null &&
+        _worksColumns.contains('reasoning_tokens') &&
+        (overwrite || best['reasoning_tokens'] == null)) {
+      sets['reasoning_tokens'] = reasoningTok;
+    }
     if (cost != null && (overwrite || best['cost_usd'] == null)) {
       sets['cost_usd'] = cost;
     }
@@ -1335,6 +1767,9 @@ class Store {
     int? endSec,
     Object? inputTokens,
     Object? outputTokens,
+    Object? cacheReadTokens,
+    Object? cacheWriteTokens,
+    Object? reasoningTokens,
     Object? costUsd,
     String? outcome,
     bool createIfMissing = true,
@@ -1354,6 +1789,9 @@ class Store {
         endSec: endSec,
         inputTokens: inputTokens,
         outputTokens: outputTokens,
+        cacheReadTokens: cacheReadTokens,
+        cacheWriteTokens: cacheWriteTokens,
+        reasoningTokens: reasoningTokens,
         costUsd: costUsd,
       );
       if (attached != null) {
@@ -1398,6 +1836,9 @@ class Store {
         client: client,
         inputTokens: inputTokens,
         outputTokens: outputTokens,
+        cacheReadTokens: cacheReadTokens,
+        cacheWriteTokens: cacheWriteTokens,
+        reasoningTokens: reasoningTokens,
         costUsd: costUsd,
       );
       return <String, Object?>{
@@ -1545,6 +1986,7 @@ class Store {
     String? groupFilter,
   }) _buildWindow({
     required Object? days,
+    Object? day,
     required Object? topic,
     required Object? agent,
     Object? group,
@@ -1557,7 +1999,24 @@ class Store {
     final params = <Object?>[];
     int? resolvedDays;
     int? cutoff;
-    if (allowAll && days == null) {
+    final dayBounds = _parseLocalDayBounds(day);
+    if (dayBounds != null) {
+      where.add(
+        "started_at < ? AND (started_at >= ? OR ("
+        "CASE "
+        "WHEN status = 'active' THEN ? "
+        "WHEN status = 'paused' THEN COALESCE(paused_at, updated_at, started_at) "
+        "ELSE COALESCE(ended_at, updated_at, started_at) "
+        "END"
+        ") > ?)",
+      );
+      params.addAll([
+        dayBounds.endIso,
+        dayBounds.startIso,
+        _isoUtc(now),
+        dayBounds.startIso,
+      ]);
+    } else if (allowAll && days == null) {
       where.add('1');
     } else {
       resolvedDays = _clampInt(days, 1, maxDays, 7);
@@ -1629,10 +2088,12 @@ class Store {
     );
   }
 
-  /// List works matching optional filters (`days`, `topic`, `agent`, `group`,
-  /// `status`, `query`, `limit`). Each work carries its computed `group` id.
+  /// List works matching optional filters (`days`, `day`, `topic`, `agent`, `group`,
+  /// `status`, `query`, `limit`, and cursor `beforeStartedAt` + `beforeId`).
+  /// Each work carries its computed `group` id.
   List<Map<String, Object?>> list({
     Object? days = 7,
+    Object? day,
     Object? topic,
     Object? agent,
     Object? group,
@@ -1640,6 +2101,8 @@ class Store {
     Object? query,
     bool includeRepo = true,
     Object? limit = 20,
+    String? beforeStartedAt,
+    String? beforeId,
   }) => _guard((db) {
     const statusMap = <String, List<String>?>{
       'all': null,
@@ -1653,11 +2116,21 @@ class Store {
     if (key is! String || !statusMap.containsKey(key)) {
       throw StoreError('status must be "active", "paused", "done" or "all".');
     }
+    if (beforeStartedAt != null || beforeId != null) {
+      if (beforeStartedAt == null ||
+          beforeStartedAt.isEmpty ||
+          beforeId == null ||
+          beforeId.isEmpty ||
+          !_workIdRe.hasMatch(beforeId)) {
+        throw StoreError('Invalid pagination cursor.');
+      }
+    }
     final effectiveLimit = _clampInt(limit, 1, maxLimit, 20);
     final now = _now();
     _refreshGroups();
     final win = _buildWindow(
       days: days,
+      day: day,
       topic: topic,
       agent: agent,
       group: group,
@@ -1676,6 +2149,11 @@ class Store {
       params.addAll(statuses);
     }
 
+    if (beforeStartedAt != null && beforeId != null) {
+      where.add('(started_at < ? OR (started_at = ? AND id < ?))');
+      params.addAll([beforeStartedAt, beforeStartedAt, beforeId]);
+    }
+
     params.add(effectiveLimit);
     final rows = db.select(
       'SELECT * FROM works WHERE ${where.join(' AND ')} '
@@ -1689,6 +2167,7 @@ class Store {
   /// truncation when more works match than [list] returns).
   int countWorks({
     Object? days = 7,
+    Object? day,
     Object? topic,
     Object? agent,
     Object? group,
@@ -1712,6 +2191,7 @@ class Store {
     _refreshGroups();
     final win = _buildWindow(
       days: days,
+      day: day,
       topic: topic,
       agent: agent,
       group: group,
@@ -1817,6 +2297,7 @@ class Store {
   /// one group id (`uncategorised` allowed).
   Map<String, Object?> report({
     Object? days = 7,
+    Object? day,
     Object? groupBy = 'day',
     Object? topic,
     Object? agent,
@@ -1831,6 +2312,7 @@ class Store {
     final groups = _refreshGroups();
     final win = _buildWindow(
       days: days,
+      day: day,
       topic: topic,
       agent: agent,
       group: group,
@@ -1840,9 +2322,24 @@ class Store {
     );
     final cond = win.where.join(' AND ');
     final liveExpr = _liveExpr(now);
+    final hasCr = _worksColumns.contains('cache_read_tokens');
+    final hasCw = _worksColumns.contains('cache_write_tokens');
+    final hasR = _worksColumns.contains('reasoning_tokens');
+    final crSum = hasCr ? 'SUM(cache_read_tokens)' : 'NULL';
+    final cwSum = hasCw ? 'SUM(cache_write_tokens)' : 'NULL';
+    final rSum = hasR ? 'SUM(reasoning_tokens)' : 'NULL';
+    final hasAnyTok = [
+      'input_tokens IS NOT NULL',
+      'output_tokens IS NOT NULL',
+      if (hasCr) 'cache_read_tokens IS NOT NULL',
+      if (hasCw) 'cache_write_tokens IS NOT NULL',
+      if (hasR) 'reasoning_tokens IS NOT NULL',
+    ].join(' OR ');
     final aggregates =
         'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(input_tokens) AS itok, '
-        'SUM(output_tokens) AS otok, SUM(cost_usd) AS cost';
+        'SUM(output_tokens) AS otok, $crSum AS crtok, $cwSum AS cwtok, '
+        '$rSum AS rtok, SUM(CASE WHEN $hasAnyTok THEN 1 ELSE 0 END) AS tok_works, '
+        'SUM(cost_usd) AS cost';
 
     final totalRow = db.select(
       'SELECT $aggregates FROM works WHERE $cond',
@@ -1859,6 +2356,10 @@ class Store {
       'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
       'input_tokens': r['itok'] is num ? (r['itok'] as num).toInt() : null,
       'output_tokens': r['otok'] is num ? (r['otok'] as num).toInt() : null,
+      'cache_read_tokens': r['crtok'] is num ? (r['crtok'] as num).toInt() : null,
+      'cache_write_tokens': r['cwtok'] is num ? (r['cwtok'] as num).toInt() : null,
+      'reasoning_tokens': r['rtok'] is num ? (r['rtok'] as num).toInt() : null,
+      'works_with_tokens': (r['tok_works'] as num?)?.toInt() ?? 0,
       'cost_usd': roundMoney(r['cost']),
     };
 
@@ -2100,30 +2601,36 @@ class Store {
       'SELECT aim_group(topic, title, agent) AS g, '
       "COALESCE(date(started_at, 'localtime'), '?') AS d, "
       "COALESCE(NULLIF(agent, ''), 'unknown') AS a, $prevExpr AS prev, "
-      'COUNT(*) AS n, SUM($liveExpr) AS secs, SUM(cost_usd) AS cost '
+      'COUNT(*) AS n, SUM($liveExpr) AS secs, '
+      'SUM(input_tokens) AS itok, SUM(output_tokens) AS otok, '
+      'SUM(cost_usd) AS cost '
       'FROM works WHERE ${win.where.join(' AND ')} '
       'GROUP BY g, d, a, prev ORDER BY d, g, a LIMIT $rollupRowsLimit',
       [...prevParams, ...win.params],
     );
-    return rows
-        .map(
-          (r) => <String, Object?>{
-            'group': r['g'],
-            'day': r['d'],
-            'agent': r['a'],
-            'previous': r['prev'] == 1,
-            'works': (r['n'] as int?) ?? 0,
-            'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
-            'cost_usd': _roundMoney(r['cost']),
-          },
-        )
-        .toList();
+    return rows.map((r) {
+      final itok = r['itok'] is num ? (r['itok'] as num).toInt() : null;
+      final otok = r['otok'] is num ? (r['otok'] as num).toInt() : null;
+      return <String, Object?>{
+        'group': r['g'],
+        'day': r['d'],
+        'agent': r['a'],
+        'previous': r['prev'] == 1,
+        'works': (r['n'] as int?) ?? 0,
+        'active_seconds': ((r['secs'] as num?) ?? 0).toInt(),
+        'input_tokens': itok,
+        'output_tokens': otok,
+        'tokens': (itok ?? 0) + (otok ?? 0),
+        'cost_usd': _roundMoney(r['cost']),
+      };
+    }).toList();
   });
 
   /// Every work of the window for CSV export (oldest first, at most
   /// [exportRowsLimit]), with its computed `group` id.
   List<Map<String, Object?>> exportWorks({
     Object? days = 30,
+    Object? day,
     Object? topic,
     Object? agent,
     Object? group,
@@ -2133,6 +2640,7 @@ class Store {
     _refreshGroups();
     final win = _buildWindow(
       days: days,
+      day: day,
       topic: topic,
       agent: agent,
       group: group,
@@ -2159,6 +2667,15 @@ class Store {
             'active_seconds': ((r['live_secs'] as num?) ?? 0).toInt(),
             'input_tokens': r['input_tokens'],
             'output_tokens': r['output_tokens'],
+            'cache_read_tokens': _worksColumns.contains('cache_read_tokens')
+                ? r['cache_read_tokens']
+                : null,
+            'cache_write_tokens': _worksColumns.contains('cache_write_tokens')
+                ? r['cache_write_tokens']
+                : null,
+            'reasoning_tokens': _worksColumns.contains('reasoning_tokens')
+                ? r['reasoning_tokens']
+                : null,
             'cost_usd': r['cost_usd'],
             'outcome': r['outcome'],
             'status': r['status'],

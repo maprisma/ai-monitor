@@ -172,6 +172,9 @@ const _workIdSpec = _FieldSpec.str(
 );
 const _inTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Input tokens used so far, if known.');
 const _outTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Output tokens used so far, if known.');
+const _cacheReadTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Cache-read input tokens, if known.');
+const _cacheWriteTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Cache-write input tokens, if known.');
+const _reasoningTokSpec = _FieldSpec.intVal(0, _mcpMaxTokens, 'Reasoning or thinking tokens, if known.');
 const _costSpec = _FieldSpec.numVal(0, 1000000, 'Estimated cost in US dollars, if known.');
 const _outcomeSpec = _FieldSpec.enumVal(
   ['done', 'partial', 'cancelled'],
@@ -254,6 +257,9 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'add_tags': _tagsSpec,
       'input_tokens': _inTokSpec,
       'output_tokens': _outTokSpec,
+      'cache_read_tokens': _cacheReadTokSpec,
+      'cache_write_tokens': _cacheWriteTokSpec,
+      'reasoning_tokens': _reasoningTokSpec,
       'cost_usd': _costSpec,
     },
     required: [],
@@ -277,6 +283,9 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       ),
       'input_tokens': _inTokSpec,
       'output_tokens': _outTokSpec,
+      'cache_read_tokens': _cacheReadTokSpec,
+      'cache_write_tokens': _cacheWriteTokSpec,
+      'reasoning_tokens': _reasoningTokSpec,
       'cost_usd': _costSpec,
       'repo_name': _repoNameSpec,
       'repo_branch': _repoBranchSpec,
@@ -313,6 +322,9 @@ final List<_ToolSpec> _tools = List<_ToolSpec>.unmodifiable([
       'tags': _tagsSpec,
       'input_tokens': _inTokSpec,
       'output_tokens': _outTokSpec,
+      'cache_read_tokens': _cacheReadTokSpec,
+      'cache_write_tokens': _cacheWriteTokSpec,
+      'reasoning_tokens': _reasoningTokSpec,
       'cost_usd': _costSpec,
       'repo_name': _repoNameSpec,
       'repo_branch': _repoBranchSpec,
@@ -1177,6 +1189,9 @@ class McpServer {
           addTags: a['add_tags'],
           inputTokens: a['input_tokens'],
           outputTokens: a['output_tokens'],
+          cacheReadTokens: a['cache_read_tokens'],
+          cacheWriteTokens: a['cache_write_tokens'],
+          reasoningTokens: a['reasoning_tokens'],
           costUsd: a['cost_usd'],
           ownerPid: ownerPid,
           ownerStarttime: ownerStarttime,
@@ -1194,6 +1209,9 @@ class McpServer {
           durationMinutes: a['duration_minutes'],
           inputTokens: a['input_tokens'],
           outputTokens: a['output_tokens'],
+          cacheReadTokens: a['cache_read_tokens'],
+          cacheWriteTokens: a['cache_write_tokens'],
+          reasoningTokens: a['reasoning_tokens'],
           costUsd: a['cost_usd'],
           ownerPid: ownerPid,
           ownerStarttime: ownerStarttime,
@@ -1236,6 +1254,9 @@ class McpServer {
           tags: a['tags'],
           inputTokens: a['input_tokens'],
           outputTokens: a['output_tokens'],
+          cacheReadTokens: a['cache_read_tokens'],
+          cacheWriteTokens: a['cache_write_tokens'],
+          reasoningTokens: a['reasoning_tokens'],
           costUsd: a['cost_usd'],
           repoName: a['repo_name'],
           repoBranch: a['repo_branch'],
