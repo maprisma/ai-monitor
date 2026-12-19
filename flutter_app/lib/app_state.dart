@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
+import 'package:maprisma_core_kit/skin.dart';
 
 import 'i18n.dart';
 import 'window.dart';
@@ -149,6 +150,9 @@ class AppState extends ChangeNotifier {
 
   /// F12 screenshot shortcut: disabled by default, persisted in UI prefs.
   bool screenshotKey = false;
+
+  /// Settings › App skin (`follow`, `native`, `synthwave`, `cozy`, `terminal`, `disco`, `zen`).
+  String skinSetting = followSkin;
   Map<String, Object?> statsData = const {
     'period': '7d',
     'totals': <String, Object?>{},
@@ -219,6 +223,8 @@ class AppState extends ChangeNotifier {
       final colorBy = prefs['stats_color_by'];
       if (colorBy == 'group' || colorBy == 'agent') statsColorBy = colorBy as String;
       screenshotKey = prefs['screenshot_key'] == true;
+      final rawSkin = prefs[skinKey];
+      skinSetting = normalizeAppSkin(rawSkin is String ? rawSkin : null);
     }
 
     _tryOpenStore(runStartupMaintenance: true);
@@ -779,6 +785,22 @@ class AppState extends ChangeNotifier {
           p['screenshot_key'] = true;
         } else {
           p.remove('screenshot_key');
+        }
+      }, _environment);
+    }
+    notifyListeners();
+  }
+
+  void setSkin(String value) {
+    final normalized = normalizeAppSkin(value);
+    if (skinSetting == normalized) return;
+    skinSetting = normalized;
+    if (persistUiPrefs) {
+      AppUiPrefs.update((p) {
+        if (normalized == followSkin) {
+          p.remove(skinKey);
+        } else {
+          p[skinKey] = normalized;
         }
       }, _environment);
     }

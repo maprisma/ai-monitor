@@ -147,6 +147,9 @@ class AiMonitorI18n {
     'analyzeInside': 'Inside:',
     'analyzeMapHint':
         'AI Journal only inspects your setup read-only. Want to manage or edit skills & MCPs visually? Try AI Agents Map.',
+    'appSkin': 'App skin',
+    'appSkinHint':
+        'Visual accent for cards and borders; Follow Maprisma uses the global skin, Native keeps your desktop theme untouched.',
   };
 
   /// English plural fallbacks ahead of the next `tools/gen-translations` run.

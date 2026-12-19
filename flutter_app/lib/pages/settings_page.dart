@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
@@ -107,6 +108,17 @@ class MonitorSettingsPage extends StatelessWidget {
                 ('developer', i18n.tr('modeDeveloper')),
               ],
               onChanged: configBlocked ? null : state.setExperienceMode,
+            ),
+            SettingsChoice<String>(
+              key: const ValueKey('settings-skin'),
+              title: i18n.tr('appSkin'),
+              description: i18n.tr('appSkinHint'),
+              value: state.skinSetting,
+              choices: [
+                for (final s in perAppSkins) (s, skinLabel(s, i18n.tr)),
+              ],
+              swatch: (s) => skinStyle(s)?.accent,
+              onChanged: state.setSkin,
             ),
             SettingsToggle(
               key: const ValueKey('settings-screenshot-key'),

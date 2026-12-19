@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart' show MaprismaStyleExtension;
+import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
 
 Color? _hexColor(Map<dynamic, dynamic> colors, String key) {
@@ -57,6 +58,7 @@ ThemeData buildDesktopTheme({
   required Brightness platformBrightness,
   required Map<String, dynamic> look,
   required double windowAlpha,
+  String? skin,
 }) {
   final colors = look['colors'] is Map ? look['colors'] as Map : const {};
   final fonts = look['fonts'] is Map ? look['fonts'] as Map : null;
@@ -119,5 +121,5 @@ ThemeData buildDesktopTheme({
     ],
   );
 
-  return withWindowAlpha(base, windowAlpha);
+  return withWindowAlpha(applySkin(base, skin, radius: radius), windowAlpha);
 }

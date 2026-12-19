@@ -19,6 +19,7 @@ import 'package:maprisma_core_kit/screenshot.dart'
         saveScreenshotNote,
         screenshotFolder,
         screenshotNoteLimit;
+import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
@@ -77,6 +78,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   late final Updater _updater;
   late final bool _ownsUpdater;
   WindowStyleWatcher? _windowStyle;
+  GlobalSkinWatcher? _globalSkin;
   WindowSizeKeeper? _sizeKeeper;
   Timer? _lookTimer;
   Map<String, dynamic> _desktopLook = const {};
@@ -112,6 +114,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
 
     if (widget.followWindowStyle) {
       _windowStyle = WindowStyleWatcher();
+      _globalSkin = GlobalSkinWatcher();
     }
     if (widget.followDesktopLook) {
       _refreshDesktopLook();
@@ -205,6 +208,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     _sizeKeeper?.dispose();
     _lookTimer?.cancel();
     _windowStyle?.dispose();
+    _globalSkin?.dispose();
     if (_ownsUpdater) {
       _updater.dispose();
     }
@@ -290,15 +294,22 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   }
 
   Widget _buildMaterialApp(double alpha) {
+    final effectiveSkin = resolveAppSkin(
+      widget.state.skinSetting,
+      globalSkin: _globalSkin?.value ??
+          (widget.followWindowStyle ? null : 'native'),
+    );
     final lightTheme = buildDesktopTheme(
       platformBrightness: Brightness.light,
       look: _desktopLook,
       windowAlpha: alpha,
+      skin: effectiveSkin,
     );
     final darkTheme = buildDesktopTheme(
       platformBrightness: Brightness.dark,
       look: _desktopLook,
       windowAlpha: alpha,
+      skin: effectiveSkin,
     );
     final hasDesktopBg =
         _desktopLook['colors'] is Map &&
@@ -332,13 +343,14 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
-    final watcher = _windowStyle;
-    if (watcher == null) {
-      return _buildMaterialApp(1.0);
-    }
-    return ValueListenableBuilder<double>(
-      valueListenable: watcher,
-      builder: (context, alpha, _) => _buildMaterialApp(alpha),
+    final listenables = <Listenable>[
+      widget.state,
+      ?_windowStyle,
+      ?_globalSkin,
+    ];
+    return ListenableBuilder(
+      listenable: Listenable.merge(listenables),
+      builder: (context, _) => _buildMaterialApp(_windowStyle?.value ?? 1.0),
     );
   }
 }
