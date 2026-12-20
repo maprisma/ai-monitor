@@ -4,6 +4,7 @@
 #include "maprisma_window.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <string.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -23,6 +24,49 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 static GtkWindow* main_window(GApplication* application) {
   GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
   return windows == nullptr ? nullptr : GTK_WINDOW(windows->data);
+}
+
+static void sensitive_clipboard_get_cb(GtkClipboard* clipboard,
+                                       GtkSelectionData* selection_data,
+                                       guint info,
+                                       gpointer user_data_or_owner) {
+  const gchar* text = static_cast<const gchar*>(user_data_or_owner);
+  if (info == 1) {
+    static const guchar kSecret[] = "secret";
+    gtk_selection_data_set(selection_data,
+                           gdk_atom_intern_static_string("x-kde-passwordManagerHint"),
+                           8, kSecret, 6);
+    return;
+  }
+  if (text != nullptr) {
+    gtk_selection_data_set_text(selection_data, text, -1);
+  }
+}
+
+static void sensitive_clipboard_clear_cb(GtkClipboard* clipboard,
+                                         gpointer user_data_or_owner) {
+  g_free(user_data_or_owner);
+}
+
+static gboolean set_sensitive_clipboard(const gchar* text) {
+  if (text == nullptr) return FALSE;
+  GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  if (clipboard == nullptr) return FALSE;
+  static const GtkTargetEntry targets[] = {
+      {const_cast<gchar*>("text/plain;charset=utf-8"), 0, 0},
+      {const_cast<gchar*>("UTF8_STRING"), 0, 0},
+      {const_cast<gchar*>("TEXT"), 0, 0},
+      {const_cast<gchar*>("STRING"), 0, 0},
+      {const_cast<gchar*>("x-kde-passwordManagerHint"), 0, 1},
+  };
+  gchar* copy = g_strdup(text);
+  gboolean ok = gtk_clipboard_set_with_data(
+      clipboard, targets, G_N_ELEMENTS(targets),
+      sensitive_clipboard_get_cb, sensitive_clipboard_clear_cb, copy);
+  if (!ok) {
+    g_free(copy);
+  }
+  return ok;
 }
 
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
@@ -69,6 +113,13 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     GtkWindow* window = main_window(g_application_get_default());
     g_autoptr(FlValue) geometry = window != nullptr ? maprisma_window_geometry(window) : fl_value_new_null();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(geometry));
+  } else if (g_strcmp0(name, "copySensitive") == 0) {
+    gboolean ok = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
+      ok = set_sensitive_clipboard(fl_value_get_string(args));
+    }
+    g_autoptr(FlValue) result = fl_value_new_bool(ok);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }

@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../i18n.dart';
+import '../services/sensitive_clipboard.dart';
 
 /// Plain-text expandable card for a finished or live work entry.
 ///
@@ -384,16 +384,20 @@ class _WorkCardState extends State<WorkCard> {
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      onPressed: () {
+                      onPressed: () async {
                         final text = formatWorkForAiHandoff(
                           widget.work,
                           developerMode: widget.developerMode,
                           formatDuration: widget.i18n.formatDuration,
                         );
-                        unawaited(Clipboard.setData(ClipboardData(text: text)));
-                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        final ok = await copySensitiveText(text);
+                        if (!mounted) return;
+                        messenger?.showSnackBar(
                           SnackBar(
-                            content: Text(widget.i18n.tr('copiedForAi')),
+                            content: Text(
+                              widget.i18n.tr(ok ? 'copiedForAi' : 'copyFailed'),
+                            ),
                             duration: const Duration(seconds: 2),
                           ),
                         );
@@ -404,6 +408,18 @@ class _WorkCardState extends State<WorkCard> {
                         style: textTheme.labelSmall,
                       ),
                     ),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    widget.i18n.tr('copyForAiClipboardNote'),
+                    style: textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.right,
                   ),
                 ),
               ],

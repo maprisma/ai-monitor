@@ -106,7 +106,10 @@ class AiMonitorI18n {
     'quickLogCancel': 'Cancel',
     'copyForAi': 'Copy for another AI',
     'copyForAiTip':
-        'Copy a clean recap of this task so you can continue it in another AI chat',
+        'Copy a clean recap of this task so you can continue it in another AI chat. Marked sensitive so compatible clipboard managers skip history; the text remains available to paste until the clipboard is replaced or cleared.',
+    'copyForAiClipboardNote':
+        'Clipboard: marked sensitive for compatible history managers; stays available to paste until replaced or cleared.',
+    'copyFailed': 'Copy failed',
     'copiedForAi': 'Copied recap for another AI',
     'welcomeTitle': 'Welcome to AI Journal',
     'welcomeBody':

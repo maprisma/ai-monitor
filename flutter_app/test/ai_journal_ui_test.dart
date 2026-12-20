@@ -206,15 +206,16 @@ void main() {
   testWidgets('Copy for another AI copies clean handoff text to clipboard', (tester) async {
     String? copiedText;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copiedText = (call.arguments as Map)['text'] as String?;
+        .setMockMethodCallHandler(const MethodChannel('maprisma-ai-monitor/window'), (call) async {
+      if (call.method == 'copySensitive') {
+        copiedText = call.arguments as String?;
+        return true;
       }
       return null;
     });
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null);
+          .setMockMethodCallHandler(const MethodChannel('maprisma-ai-monitor/window'), null);
     });
 
     final seed = openStore(dataDir: dataDir, environment: env);

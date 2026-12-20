@@ -1,11 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:maprisma_ai_monitor_core/maprisma_ai_monitor_core.dart';
 
 import '../app_state.dart';
 import '../i18n.dart';
+import '../services/sensitive_clipboard.dart';
 import '../widgets/group_visuals.dart';
 import '../widgets/topic_group_card.dart';
 import '../widgets/work_card.dart';
@@ -267,13 +267,17 @@ class _HistoryPageState extends State<HistoryPage> {
                     child: OutlinedButton.icon(
                       onPressed: days.isEmpty
                           ? null
-                          : () {
-                              Clipboard.setData(
-                                ClipboardData(text: state.buildHistoryPlainText()),
+                          : () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              final ok = await copySensitiveText(
+                                state.buildHistoryPlainText(),
                               );
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              if (!mounted) return;
+                              messenger.showSnackBar(
                                 SnackBar(
-                                  content: Text(i18n.tr('copied')),
+                                  content: Text(
+                                    i18n.tr(ok ? 'copied' : 'copyFailed'),
+                                  ),
                                   duration: const Duration(seconds: 2),
                                 ),
                               );

@@ -39,6 +39,60 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   return wide;
 }
 
+bool SetClipboardDwordFormat(const wchar_t* format_name, DWORD value) {
+  UINT fmt = RegisterClipboardFormatW(format_name);
+  if (fmt == 0) return false;
+  HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+  if (!hmem) return false;
+  void* ptr = GlobalLock(hmem);
+  if (!ptr) {
+    GlobalFree(hmem);
+    return false;
+  }
+  memcpy(ptr, &value, sizeof(DWORD));
+  GlobalUnlock(hmem);
+  if (!SetClipboardData(fmt, hmem)) {
+    GlobalFree(hmem);
+    return false;
+  }
+  return true;
+}
+
+bool SetSensitiveClipboard(HWND hwnd, const std::string& utf8) {
+  std::wstring wide = Utf8ToWide(utf8);
+  if (wide.empty() && !utf8.empty()) return false;
+  if (!OpenClipboard(hwnd)) return false;
+  if (!EmptyClipboard()) {
+    CloseClipboard();
+    return false;
+  }
+  SIZE_T bytes = (wide.size() + 1) * sizeof(wchar_t);
+  HGLOBAL htext = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (!htext) {
+    CloseClipboard();
+    return false;
+  }
+  void* ptr = GlobalLock(htext);
+  if (!ptr) {
+    GlobalFree(htext);
+    CloseClipboard();
+    return false;
+  }
+  memcpy(ptr, wide.c_str(), bytes);
+  GlobalUnlock(htext);
+  if (!SetClipboardData(CF_UNICODETEXT, htext)) {
+    GlobalFree(htext);
+    CloseClipboard();
+    return false;
+  }
+  // Hint Windows Clipboard History (Win+V) and Cloud Clipboard to exclude this entry.
+  SetClipboardDwordFormat(L"ExcludeClipboardContentFromMonitorProcessing", 0);
+  SetClipboardDwordFormat(L"CanIncludeInClipboardHistory", 0);
+  SetClipboardDwordFormat(L"CanUploadToCloudClipboard", 0);
+  CloseClipboard();
+  return true;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -99,6 +153,12 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "hide") {
           if (hwnd) ShowWindow(hwnd, SW_HIDE);
           result->Success();
+        } else if (method == "copySensitive") {
+          bool ok = false;
+          if (args && std::holds_alternative<std::string>(*args)) {
+            ok = SetSensitiveClipboard(hwnd, std::get<std::string>(*args));
+          }
+          result->Success(flutter::EncodableValue(ok));
         } else {
           result->NotImplemented();
         }

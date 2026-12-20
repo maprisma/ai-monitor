@@ -58,6 +58,11 @@ server is or edit any settings files by hand:
   highlights, assistants, and repository names in both modes.
 - **Copy for another AI.** Every finished task card has a **Copy for another AI**
   action that copies a clean plain-language handoff recap (including repo,
+  branch, and commit range in Developer mode). Handoff and History text copies
+  are marked sensitive (`x-kde-passwordManagerHint` on Linux, Clipboard History
+  / Cloud Clipboard exclusion formats on Windows) so compatible clipboard
+  managers skip recording them, while the text remains available to paste
+  until the clipboard is replaced or cleared.
   branch, and commit range in Developer mode) so you can continue the work in
   another assistant.
 - **Connect by dragging.** Drag an agent onto AI Journal in the middle of the
