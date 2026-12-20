@@ -359,6 +359,22 @@ void main() {
     expect(recent.length, 1);
     expect(recent.first['title'], 'Fresh work');
     expect(recent.first['agent'], 'Pi');
+
+    // Fresh finished work with a dead owner_pid does not trigger receiving.
+    final deadWork = store.log(
+      'Closed agy work',
+      'Done and exited.',
+      agent: 'Antigravity',
+      ownerPid: 999998,
+      ownerStarttime: 123,
+    );
+    expect(deadWork['id'], isNotNull);
+    final snapDead = barStatusSnapshot(
+      dataDir: dataDir,
+      configPath: configPath,
+      clock: () => clockNow,
+    );
+    expect(snapDead['receiving'], 1); // only 'Fresh work' (null owner_pid), not 'Closed agy work'
   });
 
   test('historyReport exact day, midnight timeline carry-over, and exportReport day filename', () {

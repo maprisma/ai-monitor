@@ -136,6 +136,7 @@ typedef SchemaMigration = void Function(Database db);
 /// Aggregated non-manual data-reception summary for one canonical agent ID.
 typedef AgentActivitySummary = ({
   String lastAt,
+  String? lastReceivingAt,
   String lastTitle,
   int works,
   bool hasOpen,
@@ -1206,6 +1207,8 @@ class Store {
     Object? gitBaseSha,
     Object? gitHeadSha,
     Object? githubUrl,
+    Object? ownerPid,
+    Object? ownerStarttime,
   }) => _guard((db) {
     final cleanTitle = sanitizeText(title, fieldCaps['title']!);
     if (cleanTitle.isEmpty) {
@@ -1287,6 +1290,8 @@ class Store {
     final cleanBaseSha = cleanGitSha(gitBaseSha);
     final cleanHeadSha = cleanGitSha(gitHeadSha);
     final cleanGithubUrl = cleanRepoUrl(githubUrl);
+    final pid = _validateOwnerPid(ownerPid);
+    final st = pid != null ? _validateOwnerStarttime(ownerStarttime) : null;
     final cleanHighlights = sanitizeList(
       highlights,
       fieldCaps['highlight']!,
@@ -1338,8 +1343,8 @@ class Store {
         if (_worksColumns.contains('reasoning_tokens'))
           'reasoning_tokens': collectTokens ? reasoningTok : null,
         'cost_usd': collectTokens ? cost : null,
-        'owner_pid': null,
-        'owner_starttime': null,
+        'owner_pid': pid,
+        'owner_starttime': st,
         'billing': billing.type,
         'billing_plan': billing.plan,
         'repo_name': cleanRepoName.isEmpty ? null : cleanRepoName,
@@ -2382,8 +2387,12 @@ class Store {
     );
 
     final latestTitleByKey = <String, String>{};
+    final lastReceivingByKey = <String, String>{};
+    final aliveCache = <(int, int?), bool>{};
     final recentRows = db.select(
-      "SELECT COALESCE(agent, client, '') AS sample_name, title "
+      "SELECT COALESCE(agent, client, '') AS sample_name, title, "
+      'COALESCE(updated_at, ended_at, started_at) AS ref_at, '
+      'owner_pid, owner_starttime '
       'FROM works '
       "WHERE COALESCE(client, '') != ? "
       "AND TRIM(COALESCE(agent, client, '')) != '' "
@@ -2394,8 +2403,15 @@ class Store {
     for (final row in recentRows) {
       final sample = (row['sample_name'] ?? '').toString();
       final key = agentKey(sample) ?? normalizeAgentSlug(sample);
-      if (key == null || latestTitleByKey.containsKey(key)) continue;
-      latestTitleByKey[key] = (row['title'] ?? '').toString();
+      if (key == null) continue;
+      if (!latestTitleByKey.containsKey(key)) {
+        latestTitleByKey[key] = (row['title'] ?? '').toString();
+      }
+      if (!lastReceivingByKey.containsKey(key) &&
+          _isRowOwnerAlive(row, aliveCache)) {
+        final refAt = (row['ref_at'] ?? '').toString();
+        if (refAt.isNotEmpty) lastReceivingByKey[key] = refAt;
+      }
     }
 
     final merged = <String, AgentActivitySummary>{};
@@ -2404,19 +2420,28 @@ class Store {
       final key = agentKey(sample) ?? normalizeAgentSlug(sample);
       if (key == null) continue;
       final lastAt = (row['last_at'] ?? '').toString();
+      final lastReceivingAt = lastReceivingByKey[key];
       final works = (row['works'] as num?)?.toInt() ?? 0;
       final hasOpen = ((row['has_open'] as num?)?.toInt() ?? 0) != 0;
       final prev = merged[key];
       if (prev == null) {
         merged[key] = (
           lastAt: lastAt,
+          lastReceivingAt: lastReceivingAt,
           lastTitle: latestTitleByKey[key] ?? '',
           works: works,
           hasOpen: hasOpen,
         );
       } else {
+        final prevRec = prev.lastReceivingAt;
+        final mergedRec = lastReceivingAt == null
+            ? prevRec
+            : (prevRec == null || lastReceivingAt.compareTo(prevRec) >= 0
+                  ? lastReceivingAt
+                  : prevRec);
         merged[key] = (
           lastAt: lastAt.compareTo(prev.lastAt) >= 0 ? lastAt : prev.lastAt,
+          lastReceivingAt: mergedRec,
           lastTitle: latestTitleByKey[key] ?? prev.lastTitle,
           works: prev.works + works,
           hasOpen: prev.hasOpen || hasOpen,
@@ -3004,6 +3029,45 @@ class Store {
     });
   });
 
+  bool _isRowOwnerAlive(Row row, Map<(int, int?), bool> aliveCache) {
+    final pid = row['owner_pid'];
+    if (pid is! int) return true;
+    final st = row['owner_starttime'] as int?;
+    return aliveCache.putIfAbsent(
+      (pid, st),
+      () => isOwnerAlive(
+        pid,
+        st,
+        procRoot: _procRoot,
+        expectedUid: _expectedUid,
+      ),
+    );
+  }
+
+  /// Return the subset of [workIds] whose `owner_pid` is set and no longer alive.
+  Set<String> deadOwnerWorkIds(Iterable<String> workIds) => _guard((db) {
+    final ids = workIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const <String>{};
+    final alive = <(int, int?), bool>{};
+    final dead = <String>{};
+    const chunkSize = 400;
+    for (var i = 0; i < ids.length; i += chunkSize) {
+      final chunk = ids.sublist(i, (i + chunkSize).clamp(0, ids.length));
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = db.select(
+        'SELECT id, owner_pid, owner_starttime FROM works '
+        'WHERE owner_pid IS NOT NULL AND id IN ($placeholders)',
+        chunk,
+      );
+      for (final row in rows) {
+        if (!_isRowOwnerAlive(row, alive)) {
+          dead.add(row['id'] as String);
+        }
+      }
+    }
+    return dead;
+  });
+
   /// Close open works whose owner process is no longer alive (reads `/proc` only).
   int autoCloseOrphans() => _guard((db) {
     final rows = db.select(
@@ -3014,19 +3078,7 @@ class Store {
     final alive = <(int, int?), bool>{};
     final dead = <String>[];
     for (final row in rows) {
-      final pid = row['owner_pid'] as int;
-      final st = row['owner_starttime'] as int?;
-      final key = (pid, st);
-      final isAlive = alive.putIfAbsent(
-        key,
-        () => isOwnerAlive(
-          pid,
-          st,
-          procRoot: _procRoot,
-          expectedUid: _expectedUid,
-        ),
-      );
-      if (!isAlive) dead.add(row['id'] as String);
+      if (!_isRowOwnerAlive(row, alive)) dead.add(row['id'] as String);
     }
     if (dead.isEmpty) return 0;
     final muted = _readMuted();

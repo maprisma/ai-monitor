@@ -1228,11 +1228,27 @@ Map<String, Object?> barStatusSnapshot({
       final today = todayReport(store);
       final liveRaw = today['live'] as List<Map<String, Object?>>;
       final doneRaw = today['done'] as List<Map<String, Object?>>;
+      final recentCandidates = <({Map<String, Object?> item, String id})>[];
+      for (final item in doneRaw) {
+        if (item['client'] == manualEntryClient) continue;
+        final refRaw = (item['updated_at'] ?? item['ended_at'] ?? item['started_at'])?.toString();
+        final parsed = refRaw == null ? null : DateTime.tryParse(refRaw.trim());
+        if (parsed == null) continue;
+        final age = nowTs - (parsed.toUtc().millisecondsSinceEpoch ~/ 1000);
+        if (age < -60 || age > 300) continue;
+        recentCandidates.add((item: item, id: (item['id'] ?? '').toString()));
+      }
+      final deadIds = store.deadOwnerWorkIds([
+        for (final item in liveRaw) (item['id'] ?? '').toString(),
+        for (final c in recentCandidates) c.id,
+      ]);
       var active = 0;
       var paused = 0;
       var receiving = 0;
       final liveSummary = <Map<String, Object?>>[];
       for (final item in liveRaw) {
+        final id = (item['id'] ?? '').toString();
+        if (id.isNotEmpty && deadIds.contains(id)) continue;
         final status = (item['status'] ?? '').toString();
         if (status == 'paused') {
           paused++;
@@ -1255,13 +1271,9 @@ Map<String, Object?> barStatusSnapshot({
         }
       }
       final recentSummary = <Map<String, Object?>>[];
-      for (final item in doneRaw) {
-        if (item['client'] == manualEntryClient) continue;
-        final refRaw = (item['updated_at'] ?? item['ended_at'] ?? item['started_at'])?.toString();
-        final parsed = refRaw == null ? null : DateTime.tryParse(refRaw.trim());
-        if (parsed == null) continue;
-        final age = nowTs - (parsed.toUtc().millisecondsSinceEpoch ~/ 1000);
-        if (age < -60 || age > 300) continue;
+      for (final c in recentCandidates) {
+        if (c.id.isNotEmpty && deadIds.contains(c.id)) continue;
+        final item = c.item;
         receiving++;
         if (recentSummary.length < 3) {
           final title = collapseSpaces(

@@ -100,6 +100,7 @@ class AppState extends ChangeNotifier {
   Map<String, BillingSetting> billing = const {};
   Map<String, bool> tokenCollection = const {};
   Map<String, AgentActivitySummary> agentActivity = const {};
+  Set<String> _deadOwnerWorkIds = const {};
   Map<String, Map<String, Object?>> guides = {};
 
   bool isTokenCollectionEnabledFor(String agentId) =>
@@ -253,12 +254,15 @@ class AppState extends ChangeNotifier {
   }
 
   /// Whether AI Journal has an open task or received non-manual data from
-  /// [agentId] within [receivingDataWindowSec].
+  /// [agentId] within [receivingDataWindowSec] whose owner process is still alive.
   bool isAgentReceivingNow(String agentId) {
-    if (worksOfAgent(liveWorks, agentId).isNotEmpty) return true;
+    final open = worksOfAgent(liveWorks, agentId);
+    if (open.any((w) => !_deadOwnerWorkIds.contains((w['id'] ?? '').toString()))) {
+      return true;
+    }
     final summary = agentActivity[agentId];
     if (summary == null) return false;
-    final age = _ageSeconds(summary.lastAt);
+    final age = _ageSeconds(summary.lastReceivingAt);
     return age != null && age >= -60 && age <= receivingDataWindowSec;
   }
 
@@ -266,20 +270,23 @@ class AppState extends ChangeNotifier {
   bool hasAgentReportedData(String agentId) =>
       (agentActivity[agentId]?.works ?? 0) > 0;
 
-  /// Open tasks plus non-manual finished works received within [receivingDataWindowSec].
+  /// Open tasks plus non-manual finished works received within [receivingDataWindowSec]
+  /// whose owner process is still alive (or has no owner PID).
   List<Map<String, Object?>> get recentlyReceivedWorks {
     final out = <Map<String, Object?>>[];
     final seen = <String>{};
     for (final w in liveWorks) {
       final id = (w['id'] ?? '').toString();
+      if (id.isNotEmpty && _deadOwnerWorkIds.contains(id)) continue;
       if (id.isNotEmpty && !seen.add(id)) continue;
       out.add(w);
     }
     for (final w in doneToday) {
       if (w['client'] == manualEntryClient) continue;
+      final id = (w['id'] ?? '').toString();
+      if (id.isNotEmpty && _deadOwnerWorkIds.contains(id)) continue;
       final age = _ageSeconds(w['updated_at'] ?? w['ended_at'] ?? w['started_at']);
       if (age == null || age < -60 || age > receivingDataWindowSec) continue;
-      final id = (w['id'] ?? '').toString();
       if (id.isNotEmpty && !seen.add(id)) continue;
       out.add(w);
     }
@@ -447,6 +454,7 @@ class AppState extends ChangeNotifier {
     } else {
       if (becameVisible) {
         nowMs = DateTime.now().millisecondsSinceEpoch;
+        _lastOrphanCheck = null;
         _onPollTick(forceReload: true);
       }
       if (becameFocused) {
@@ -702,6 +710,10 @@ class AppState extends ChangeNotifier {
       today = todayReport(s);
       stats7 = statsReport(s, period: '7d');
       agentActivity = s.agentActivitySummary();
+      _deadOwnerWorkIds = s.deadOwnerWorkIds([
+        for (final w in liveWorks) (w['id'] ?? '').toString(),
+        for (final w in doneToday) (w['id'] ?? '').toString(),
+      ]);
       snapshotAtMs = DateTime.now().millisecondsSinceEpoch;
       nowMs = snapshotAtMs;
       storeError = null;

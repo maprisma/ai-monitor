@@ -1271,6 +1271,8 @@ class McpServer {
           gitBaseSha: a['git_base_sha'],
           gitHeadSha: a['git_head_sha'],
           githubUrl: a['github_url'],
+          ownerPid: ownerPid,
+          ownerStarttime: ownerStarttime,
         );
         final text = 'Logged work ${work['id']}: ${work['title']}.';
         return _toolOk(text, _ownWork(work));

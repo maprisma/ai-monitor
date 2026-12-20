@@ -800,6 +800,45 @@ print(json.dumps({"work": w, "counts": counts}))
       expect(summary['pi']!.lastTitle, 'Pi work');
     });
 
+    test('agentActivitySummary and deadOwnerWorkIds ignore closed owner_pid for receiving', () {
+      final fakeProc = Directory(p.join(tempHome.path, 'fake_proc_recv'))..createSync();
+      Directory(p.join(fakeProc.path, '3001')).createSync();
+      File(p.join(fakeProc.path, '3001', 'stat')).writeAsStringSync(
+        '3001 (agy) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 555 0 0\n',
+      );
+      final store = makeStore(procRoot: fakeProc.path);
+      addTearDown(store.close);
+
+      // Dead owner PID (3002 does not exist): counted in works/lastAt, NOT in lastReceivingAt.
+      final deadLogged = store.log(
+        'Closed agy run',
+        'Done.',
+        agent: 'Antigravity',
+        ownerPid: 3002,
+        ownerStarttime: 666,
+      );
+      // Alive owner PID (3001 exists): counted in lastReceivingAt.
+      final aliveLogged = store.log(
+        'Open claude run',
+        'Done.',
+        agent: 'Claude Code',
+        ownerPid: 3001,
+        ownerStarttime: 555,
+      );
+
+      final summary = store.agentActivitySummary();
+      expect(summary['agy']!.works, 1);
+      expect(summary['agy']!.lastAt, isNotEmpty);
+      expect(summary['agy']!.lastReceivingAt, isNull);
+      expect(summary['claude']!.lastReceivingAt, isNotNull);
+
+      final dead = store.deadOwnerWorkIds([
+        deadLogged['id'] as String,
+        aliveLogged['id'] as String,
+      ]);
+      expect(dead, equals({deadLogged['id']}));
+    });
+
     test('exact-day filter handles midnight crossing, paused cutoff, exact midnight, and invalid day', () {
       final store = makeStore();
       addTearDown(store.close);
