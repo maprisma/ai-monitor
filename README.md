@@ -88,15 +88,14 @@ server is or edit any settings files by hand:
 
 1. Open **Maprisma AI Journal** and go to the **Map** tab.
 2. Drag your AI agent onto AI Journal in the middle (or click the agent and
-   press **Connect**; Codex and Goose show copy-and-paste guides instead).
+   press **Connect**). For add-ons requiring manual setup, dropping opens the guide.
    Close the agent and start it again so it notices the change.
 3. Work as usual. When the agent finishes a task, it writes a short note, and
    the task appears under **Today**, **History**, and **Stats**.
 
 Supported agents:
 - **One-click Connect / Disconnect / Undo:** Claude Code, Antigravity, Gemini CLI,
-  OpenCode, GitHub Copilot CLI, and LM Studio.
-- **Manual copy-and-paste guide:** Codex and Goose.
+  OpenCode, GitHub Copilot CLI, LM Studio, Codex, Goose, and Pi.
 
 ## What is stored, and who can read it
 
@@ -201,8 +200,8 @@ after connecting so they pick up the new MCP server cleanly):
 | OpenCode | `~/.config/opencode/opencode.json` (`mcp`; `opencode.jsonc` is reported for manual setup) | `~/.config/opencode/AGENTS.md` |
 | GitHub Copilot CLI | `~/.copilot/mcp-config.json` (`mcpServers`) | `~/.copilot/copilot-instructions.md` |
 | LM Studio | `~/.lmstudio/mcp.json` (`mcpServers`) | none |
-| Codex (manual) | `~/.codex/config.toml` (`[mcp_servers.ai-monitor]`) | `~/.codex/AGENTS.md` |
-| Goose (manual) | `~/.config/goose/config.yaml` (`extensions.ai-monitor`) | `~/.config/goose/.goosehints` |
+| Codex | `~/.codex/config.toml` (`[mcp_servers.ai-monitor]`) | `~/.codex/AGENTS.md` |
+| Goose | `~/.config/goose/config.yaml` (`extensions.ai-monitor`) | `~/.config/goose/.goosehints` |
 
 JSON files are edited in place as exact text spans (unrelated keys and
 formatting stay byte-identical), with a one-time `<file>.ai-monitor.bak` backup

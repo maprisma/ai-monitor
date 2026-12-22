@@ -107,6 +107,25 @@ void main() {
     }
   });
 
+  for (final id in connectAgentIds) {
+    testWidgets('Drag $id onto the MCP hub and away again', (tester) async {
+      final bin = File(p.join(env['PATH']!, id == 'lmstudio' ? 'lms' : id))
+        ..createSync(recursive: true);
+      chmodPath(bin.path, 0x1ed);
+      final state = makeState();
+      addTearDown(state.dispose);
+      await pumpAtSize(tester, const Size(1100, 800), state);
+      final node = find.byKey(ValueKey('map-node-$id'));
+      final hub = find.byKey(const ValueKey('map-hub'));
+      await tester.drag(node, tester.getCenter(hub) - tester.getCenter(node));
+      await tester.pumpAndSettle();
+      expect(state.agentById(id)!['connected'], isTrue);
+      await tester.drag(node, const Offset(450, 0));
+      await tester.pumpAndSettle();
+      expect(state.agentById(id)!['connected'], isFalse);
+    });
+  }
+
   testWidgets('Map select, connect, undo, and disconnect update UI and files safely', (tester) async {
     final state = makeState();
     addTearDown(state.dispose);

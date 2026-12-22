@@ -33,7 +33,7 @@ void main() {
     if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
   });
 
-  group('Detection, paths, and manual agents', () {
+  group('Detection, paths, and agent configuration', () {
     test('detect returns all 9 built-in agents in fixed order; gemini requires its binary', () {
       Directory(p.join(tempHome.path, '.claude')).createSync();
       Directory(p.join(tempHome.path, '.gemini', 'antigravity-cli')).createSync(recursive: true);
@@ -54,6 +54,7 @@ void main() {
         'goose',
         'pi',
       ]);
+      expect(list.map((a) => a['mode']), everyElement('auto'));
       final byId = {for (final a in list) a['id'] as String: a};
       expect(byId['claude']!['installed'], isTrue);
       expect(byId['agy']!['installed'], isTrue);
@@ -68,7 +69,43 @@ void main() {
       expect(list2.firstWhere((a) => a['id'] == 'gemini')['installed'], isTrue);
     });
 
-    test('manual agents detect TOML/YAML entries and refuse auto-connect/disconnect', () {
+    for (final id in ['codex', 'goose']) {
+      test('$id connects, disconnects and supports undo', () {
+        installFakeBin(id);
+        final config = File(p.join(tempHome.path, id == 'codex' ? '.codex/config.toml' : '.config/goose/config.yaml'));
+        config.parent.createSync(recursive: true);
+        final original = id == 'codex'
+            ? '# user settings\n[mcp_servers.other]\ncommand = "other"'
+            : '# user settings\nextensions:\n  other:\n    enabled: true\n';
+        config.writeAsStringSync(original);
+        fakeServerCmd = [p.join(tempHome.path, 'AI Monitor', 'maprisma-ai-monitor.AppImage'), 'mcp'];
+        Map detect() => detectAgents(home:tempHome.path,environment:env,serverCommandOverride:fakeServerCmd).singleWhere((a)=>a['id']==id);
+        void connect() => connectAgent(id,home:tempHome.path,environment:env,serverCommandOverride:fakeServerCmd);
+        void disconnect() => disconnectAgent(id,home:tempHome.path,environment:env,serverCommandOverride:fakeServerCmd);
+        void undo() => undoAgentChange(home:tempHome.path,environment:env,serverCommandOverride:fakeServerCmd);
+        expect(detect()['mode'],'auto');
+        connect();
+        expect(detect()['connected'],isTrue);
+        expect(File('${config.path}.ai-monitor.bak').readAsStringSync(),original);
+        final saved = config.readAsStringSync();
+        connect();
+        expect(config.readAsStringSync(),saved);
+        disconnect();
+        expect(config.readAsStringSync(),original);
+        undo();
+        expect(detect()['connected'],isTrue);
+        disconnect();
+        config.deleteSync();
+        connect();
+        expect(detect()['connected'],isTrue);
+        undo();
+        expect(config.existsSync(),isFalse);
+        config.writeAsStringSync('invalid: [');
+        expect(connect, throwsA(isA<ConnectError>()));
+        expect(config.readAsStringSync(),'invalid: [');
+      });
+    }
+    test('foreign TOML and YAML entries are protected', () {
       final codexDir = Directory(p.join(tempHome.path, '.codex'))..createSync();
       File(p.join(codexDir.path, 'config.toml')).writeAsStringSync(
         '[mcp_servers.ai-monitor]\ncommand = "/bin/true"\nargs = []\n',
@@ -87,8 +124,8 @@ void main() {
         ))
           a['id'] as String: a,
       };
-      expect(detected['codex']!['connected'], isTrue);
-      expect(detected['goose']!['connected'], isTrue);
+      expect(detected['codex']!['connected'], isFalse);
+      expect(detected['goose']!['connected'], isFalse);
 
       expect(
         () => connectAgent('codex', home: tempHome.path, environment: env, serverCommandOverride: fakeServerCmd),

@@ -603,13 +603,13 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
       child: GestureDetector(
         key: ValueKey('map-node-$id'),
         onTap: () => widget.state.selectAgent(id),
-        onPanStart: (isAuto && installed)
+        onPanStart: installed
             ? (_) => setState(() {
                 _draggingId = id;
                 _dragPos = basePos;
               })
             : null,
-        onPanUpdate: (isAuto && installed)
+        onPanUpdate: installed
             ? (details) => setState(() {
                 final cur = _dragPos ?? basePos;
                 final next = cur + details.delta;
@@ -623,7 +623,7 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
                 );
               })
             : null,
-        onPanEnd: (isAuto && installed)
+        onPanEnd: installed
             ? (_) {
                 final drop = _dragPos ?? basePos;
                 final action = computeDropAction(
@@ -641,6 +641,7 @@ class _MapCanvasCardState extends State<_MapCanvasCard> {
                   _dragPos = null;
                 });
                 widget.state.selectAgent(id);
+                if (!isAuto) return;
                 if (action == 'connect') {
                   widget.state.connect(id);
                 } else if (action == 'disconnect') {

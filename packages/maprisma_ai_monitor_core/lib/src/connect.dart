@@ -22,12 +22,18 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
+import 'package:toml/toml.dart';
+import 'package:yaml/yaml.dart';
+import 'package:yaml_edit/yaml_edit.dart';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'agents.dart';
 import 'json_span.dart';
 import 'paths.dart';
+
+part 'structured_connect.dart';
 
 const String connectServerName = 'ai-monitor';
 const String appMcpBinaryName = 'maprisma-ai-monitor-mcp';
@@ -194,7 +200,7 @@ const List<_AgentSpec> _agentSpecs = <_AgentSpec>[
   _AgentSpec(
     id: 'codex',
     label: 'Codex',
-    mode: 'manual',
+    mode: 'auto',
     bins: ['codex'],
     dirs: [_PathRef(_PathBase.home, '.codex')],
     config: _PathRef(_PathBase.home, '.codex/config.toml'),
@@ -206,7 +212,7 @@ const List<_AgentSpec> _agentSpecs = <_AgentSpec>[
   _AgentSpec(
     id: 'goose',
     label: 'Goose',
-    mode: 'manual',
+    mode: 'auto',
     bins: ['goose'],
     dirs: [_PathRef(_PathBase.xdg, 'goose')],
     config: _PathRef(_PathBase.xdg, 'goose/config.yaml'),
@@ -1257,6 +1263,10 @@ String? _configProblem(_AgentSpec spec, _Ctx ctx, String path) {
   bool switchToApp = false,
   Map<String, Object?>? entryOverride,
 }) {
+  if (_structured(spec)) {
+    return _editStructured(spec, ctx, data, add: true, override: entryOverride,
+        switchToApp: switchToApp);
+  }
   final path = ctx.resolve(spec.config)!;
   final problem = _configProblem(spec, ctx, path);
   if (problem != null) throw ConnectError(problem);
@@ -1375,6 +1385,9 @@ String? _configProblem(_AgentSpec spec, _Ctx ctx, String path) {
   _Ctx ctx,
   _ConnectData data,
 ) {
+  if (_structured(spec)) {
+    return _editStructured(spec, ctx, data, add: false);
+  }
   final path = ctx.resolve(spec.config)!;
   final show = ctx.show(path);
   final key = spec.key;
@@ -1730,7 +1743,7 @@ bool _isInstalled(_AgentSpec spec, _Ctx ctx) {
   return false;
 }
 
-({bool connected, String? source, String? problem}) _jsonState(
+({bool connected, String? source, String? problem}) _autoState(
   _AgentSpec spec,
   _Ctx ctx,
 ) {
@@ -1748,6 +1761,21 @@ bool _isInstalled(_AgentSpec spec, _Ctx ctx) {
   }
   if (text == null || text.trim().isEmpty) {
     return (connected: false, source: null, problem: null);
+  }
+  if (_structured(spec)) {
+    try {
+      final entry = _readStructured(text, spec, ctx.show(path)).entry;
+      if (entry == null || entry['enabled'] == false) {
+        return (connected: false, source: null, problem: null);
+      }
+      final kind = _structuredKind(entry, spec, ctx);
+      if (kind == 'foreign') {
+        return (connected: false, source: null, problem: _foreignProblem(ctx, path));
+      }
+      return (connected: true, source: kind == 'plugin' ? 'plugin' : 'app', problem: null);
+    } on ConnectError catch (e) {
+      return (connected: false, source: null, problem: e.message);
+    }
   }
   final JsonConfigDoc doc;
   try {
@@ -1865,7 +1893,7 @@ bool _isInstalled(_AgentSpec spec, _Ctx ctx) {
 }
 
 Map<String, Object?> _detectOne(_AgentSpec spec, _Ctx ctx) {
-  final state = spec.mode == 'auto' ? _jsonState(spec, ctx) : _manualState(spec, ctx);
+  final state = spec.mode == 'auto' ? _autoState(spec, ctx) : _manualState(spec, ctx);
   final rule = _ruleState(spec, ctx);
   return <String, Object?>{
     'id': spec.id,
@@ -1887,7 +1915,7 @@ bool _ruleSharedInUse(_AgentSpec spec, _Ctx ctx) {
   for (final other in _agentSpecs) {
     if (other.id == spec.id || other.mode != 'auto' || other.rule == null) continue;
     if (ctx.resolve(other.rule) != myRule) continue;
-    final st = _jsonState(other, ctx);
+    final st = _autoState(other, ctx);
     if (st.connected || st.problem != null) return true;
   }
   return false;
@@ -2282,7 +2310,7 @@ Map<String, Object?>? undoAgentChange({
   return null;
 }
 
-/// Plain-language copy guide for manual agents (Codex/Goose) or "What Connect changes"
+/// Plain-language copy guide for manual add-ons or "What Connect changes"
 /// preview for auto agents.
 Map<String, Object?> agentGuide(
   String agentId, {
