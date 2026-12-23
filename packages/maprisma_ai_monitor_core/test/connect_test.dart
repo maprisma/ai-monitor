@@ -321,12 +321,21 @@ void main() {
       const appDir = '/tmp/.mount_MaprisXYZ';
       const mountExe = '$appDir/usr/lib/maprisma-ai-monitor/maprisma-ai-monitor';
 
-      // Valid AppImage: APPDIR set, exe inside APPDIR, basename contains ai-monitor.
+      // Valid AppImage: APPDIR set, exe inside APPDIR, basename contains ai-monitor or ai-journal.
       final cmd = resolveServerCommand(
         environment: {...env, 'APPIMAGE': fakeAppImage.path, 'APPDIR': appDir},
         executableOverride: mountExe,
       );
       expect(cmd, [fakeAppImage.path, 'mcp']);
+
+      final journalAppImage = File(p.join(tempHome.path, 'Maprisma-AI-Journal-0.3.8-x86_64.AppImage'))
+        ..writeAsStringSync('#!/bin/sh\n');
+      chmodPath(journalAppImage.path, 0x1ed);
+      final journalCmd = resolveServerCommand(
+        environment: {...env, 'APPIMAGE': journalAppImage.path, 'APPDIR': appDir},
+        executableOverride: mountExe,
+      );
+      expect(journalCmd, [journalAppImage.path, 'mcp']);
 
       // Inherited foreign APPIMAGE (e.g. Cursor.AppImage) is ignored when launched from tarball!
       final foreignAppImage = File(p.join(tempHome.path, 'Cursor.AppImage'))

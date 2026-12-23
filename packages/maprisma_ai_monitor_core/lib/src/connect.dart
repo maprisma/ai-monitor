@@ -718,7 +718,8 @@ List<String> resolveServerCommand({
       appDir.isNotEmpty &&
       p.isAbsolute(appDir) &&
       p.isWithin(p.normalize(appDir), exeNorm) &&
-      p.basename(appImage).toLowerCase().contains('ai-monitor')) {
+      (p.basename(appImage).toLowerCase().contains('ai-monitor') ||
+          p.basename(appImage).toLowerCase().contains('ai-journal'))) {
     final abs = p.normalize(appImage);
     final info = fileIdentity(abs, noFollow: false);
     if (info != null &&
