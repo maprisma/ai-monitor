@@ -33,6 +33,49 @@ void main() {
     f.writeAsStringSync(content);
   }
 
+  test('MCP command spelling is independent of the working directory', () {
+    final previous = Directory.current;
+    try {
+      Directory.current = homeDir;
+      writeFile('.claude.json', jsonEncode({
+        'mcpServers': {
+          for (final cmd in ['npx', '~/bin/mcp', './server'])
+            cmd: {'command': cmd},
+        },
+      }));
+      final result = analyzeSetup(home: homeDir.path, environment: env);
+      expect(result.mcps.map((m) => m.command), unorderedEquals(['npx', '~/bin/mcp', './server']));
+    } finally {
+      Directory.current = previous;
+    }
+  });
+
+  test('Windows executable checks ignore empty PATHEXT segments', () {
+    final bare = File(p.join(homeDir.path, 'tool'))..writeAsStringSync('');
+    final exe = File('${bare.path}.exe')..writeAsStringSync('');
+    writeFile('.claude.json', jsonEncode({
+      'mcpServers': {
+        'bare': {'command': bare.path}, 'exe': {'command': exe.path},
+      },
+    }));
+    for (final extensions in ['', ' exe ;;.CMD;']) {
+      final result = analyzeSetup(home: homeDir.path, environment: {...env, 'PATHEXT': extensions});
+      expect(result.mcps.firstWhere((m) => m.name == 'bare').commandFound, isFalse);
+      expect(result.mcps.firstWhere((m) => m.name == 'exe').commandFound, isTrue);
+    }
+  }, skip: !Platform.isWindows);
+
+  test('TOML and YAML commands retain Windows path separators', () {
+    const command = r'D:\Example Tools\bin\fixture.exe';
+    final quoted = jsonEncode(command);
+    writeFile('.codex/config.toml', '[mcp_servers.fixture]\ncommand = $quoted\n');
+    writeFile('.config/goose/config.yaml', 'extensions:\n  fixture:\n    type: stdio\n    cmd: $quoted\n');
+    final result = analyzeSetup(home: homeDir.path, environment: env);
+    final entry = result.mcps.singleWhere((m) => m.name == 'fixture');
+    expect(entry.command, command);
+    expect(entry.agents, containsAll(['Codex', 'Goose']));
+  });
+
   test('empty home returns empty SetupAnalysis', () {
     final res = analyzeSetup(home: homeDir.path, environment: env);
     expect(res.isEmpty, isTrue);

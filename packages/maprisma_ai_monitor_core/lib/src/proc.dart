@@ -57,8 +57,9 @@ int? readStarttime(int? pid, {String procRoot = '/proc'}) =>
 
 /// This process's own start time (`/proc/self/stat` field 22), or `null`.
 int? ownStarttime({String statPath = '/proc/self/stat'}) {
-  if (Platform.isWindows) return readStarttime(pid);
-  if (!Platform.isLinux) return null;
+  if (statPath == '/proc/self/stat' && !Platform.isLinux) {
+    return Platform.isWindows ? readStarttime(pid) : null;
+  }
   final bytes = readRegularBytes(
     statPath,
     maxBytes: procStatReadLimit,

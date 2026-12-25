@@ -20,6 +20,7 @@ void main() {
         final birth = readStarttime(child.pid);
         expect(birth, isNotNull);
         expect(ownStarttime(), readStarttime(pid));
+        expect(ownStarttime(statPath: '${Directory.systemTemp.path}/missing-proc-${child.pid}'), isNull);
         final live = store.start(
           'Connected',
           ownerPid: child.pid,

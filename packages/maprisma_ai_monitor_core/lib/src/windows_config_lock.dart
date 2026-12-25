@@ -53,7 +53,7 @@ T withWindowsConfigLock<T>(String path, T Function() action) => using((arena) {
       throw FileSystemException(
         'Cannot open settings lock',
         path,
-        OSError('', code),
+        OSError('Windows error $code', code),
       );
     }
     try {

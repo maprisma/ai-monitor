@@ -687,6 +687,7 @@ final class _Ctx {
   }
 
   String show(String path) {
+    if (!p.isAbsolute(path)) return path;
     if (p.equals(path, home)) return '~';
     if (p.isWithin(home, path)) return '~/${p.split(p.relative(path, from: home)).join('/')}';
     return path;

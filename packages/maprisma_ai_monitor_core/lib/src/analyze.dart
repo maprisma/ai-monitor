@@ -22,6 +22,8 @@ import 'dart:math' as math;
 
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
+import 'package:toml/toml.dart';
+import 'package:yaml/yaml.dart';
 
 import 'connect.dart';
 import 'paths.dart';
@@ -512,7 +514,7 @@ List<String> _extractHeadings(String body) {
 }
 
 String _displayPath(String path, String home) {
-  if (home.isEmpty) return path;
+  if (home.isEmpty || !p.isAbsolute(path)) return path;
   if (p.equals(path, home)) return '~';
   if (p.isWithin(home, path)) {
     return '~/${p.split(p.relative(path, from: home)).join('/')}';
@@ -779,10 +781,21 @@ bool? _commandExists(String cmd, String home, Map<String, String> env) {
     if (info == null) return false;
     return (info.mode & 0xf000) == 0x8000 &&
         (Platform.isWindows
-            ? (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').toLowerCase().split(';').contains(p.extension(expanded).toLowerCase())
+            ? _windowsExecutableExtension(expanded, env)
             : (info.mode & 0x49) != 0);
   }
   return whichCommand(cmd, env) != null;
+}
+
+bool _windowsExecutableExtension(String path, Map<String, String> env) {
+  final ext = p.extension(path).toLowerCase();
+  if (ext.isEmpty) return false;
+  final configured = env['PATHEXT']?.trim() ?? '';
+  final extensions = configured.isEmpty ? '.COM;.EXE;.BAT;.CMD' : configured;
+  return extensions.split(';').any((item) {
+    final value = item.trim().toLowerCase();
+    return value == ext || '.$value' == ext;
+  });
 }
 
 final class _MutableMcp {
@@ -1122,11 +1135,12 @@ Map<String, Map<String, Object?>> _parseCodexTomlMcps(String raw) {
     }
 
     if (key == 'command') {
-      if (val.startsWith('[')) {
-        final m = RegExp(r'''["']([^"']+)["']''').firstMatch(val);
-        if (m != null) target['command'] = m.group(1);
-      } else {
-        target['command'] = unquote(val);
+      try {
+        final parsed = TomlDocument.parse('command = $val').toMap()['command'];
+        final command = parsed is List ? parsed.firstOrNull : parsed;
+        if (command is String) target['command'] = command;
+      } on Exception {
+        // Ignore an invalid command field and continue scanning other servers.
       }
     } else if (key == 'url' || key == 'serverUrl' || key == 'httpUrl') {
       target[key] = unquote(val);
@@ -1234,8 +1248,12 @@ Map<String, Map<String, Object?>> _parseYamlMcps(
         envsIndent = indent;
       }
     } else if (key == 'cmd' || key == 'command') {
-      final cleaned = unquoteYaml(val);
-      if (cleaned.isNotEmpty) target['command'] = cleaned;
+      try {
+        final command = loadYaml(val);
+        if (command is String && command.isNotEmpty) target['command'] = command;
+      } on YamlException {
+        // A malformed scalar in this server must not hide the rest of the file.
+      }
     } else if (key == 'uri' || key == 'url' || key == 'serverUrl' || key == 'httpUrl') {
       final cleaned = unquoteYaml(val);
       if (cleaned.isNotEmpty) target['url'] = cleaned;
