@@ -190,11 +190,10 @@ void main() {
     final text = ruleText(tester, 'mail');
     expect(text, isNotEmpty);
 
-    // Make the write fail: other accounts could change the settings folder.
-    final folder = p.dirname(defaultConfigPath(environment: env));
-    Directory(folder).createSync(recursive: true);
-    Process.runSync('chmod', ['0702', folder]);
-    addTearDown(() => Process.runSync('chmod', ['0700', folder]));
+    // A directory at the settings file path makes writes fail on every OS.
+    final config = File(defaultConfigPath(environment: env));
+    if (config.existsSync()) config.deleteSync();
+    Directory(config.path).createSync(recursive: true);
     await tapKey(tester, 'rule-remove-mail-0');
     expect(state.groupError, isTrue);
     expect(state.editingRuleIndex, 0);

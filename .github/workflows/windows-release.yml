@@ -55,12 +55,6 @@ jobs:
           flutter pub get
           flutter build windows --release
 
-      - name: Compile MCP server executable
-        working-directory: packages/maprisma_ai_monitor_core
-        run: |
-          dart pub get
-          dart compile exe bin/maprisma_ai_monitor_mcp.dart -o ..\..\flutter_app\build\windows\x64\runner\Release\maprisma-ai-monitor-mcp.exe
-
       - name: Package Windows release zip
         shell: pwsh
         run: |

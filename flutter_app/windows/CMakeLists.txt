@@ -106,3 +106,20 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# The connector registers the stdio server beside the GUI in every bundle.
+get_directory_property(FLUTTER_ROOT DIRECTORY flutter DEFINITION FLUTTER_ROOT)
+set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../packages/maprisma_ai_monitor_core")
+set(PACKAGE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/../.dart_tool/package_config.json")
+set(MCP_SERVER "${CMAKE_CURRENT_BINARY_DIR}/maprisma-ai-monitor-mcp.exe")
+file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "${CORE_DIR}/lib/*.dart")
+add_custom_command(OUTPUT "${MCP_SERVER}"
+  COMMAND "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart.exe" compile exe
+    "--packages=${PACKAGE_CONFIG}" "${CORE_DIR}/bin/maprisma_ai_monitor_mcp.dart"
+    -o "${MCP_SERVER}"
+  DEPENDS ${CORE_SOURCES} "${CORE_DIR}/bin/maprisma_ai_monitor_mcp.dart"
+    "${PACKAGE_CONFIG}" "${CMAKE_CURRENT_SOURCE_DIR}/../pubspec.lock"
+  VERBATIM)
+add_custom_target(journal_mcp ALL DEPENDS "${MCP_SERVER}")
+add_dependencies(${BINARY_NAME} journal_mcp)
+install(PROGRAMS "${MCP_SERVER}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)

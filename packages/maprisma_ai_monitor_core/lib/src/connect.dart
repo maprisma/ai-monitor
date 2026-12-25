@@ -527,7 +527,11 @@ List<_AgentSpec> _discoverDynamicSpecs(_Ctx ctx) {
   final found = <_AgentSpec>[];
   final roots = <String>[
     p.join(ctx.home, '.local', 'lib', 'maprisma', 'addons'),
-    if (!ctx.explicitHome) '/usr/share/maprisma/addons',
+    if (!ctx.explicitHome && Platform.isLinux) '/usr/share/maprisma/addons',
+    if (!ctx.explicitHome && Platform.isWindows &&
+        p.isAbsolute(ctx.env['LOCALAPPDATA'] ?? ''))
+      p.join(ctx.env['LOCALAPPDATA']!, 'Maprisma', 'Settings', 'Apps',
+          'maprisma', 'addons'),
   ];
 
   for (final root in roots) {
@@ -683,8 +687,8 @@ final class _Ctx {
   }
 
   String show(String path) {
-    if (path == home) return '~';
-    if (path.startsWith('$home/')) return '~${path.substring(home.length)}';
+    if (p.equals(path, home)) return '~';
+    if (p.isWithin(home, path)) return '~/${p.split(p.relative(path, from: home)).join('/')}';
     return path;
   }
 
@@ -873,12 +877,8 @@ bool _pluginEntryTargetExists(Object? value, String style) {
 
 // ------------------------------------------------------------------ Safe I/O
 
-bool _withinBounds(String path, List<String> bounds) => bounds.any(
-  (b) {
-    final clean = b.endsWith('/') ? b.substring(0, b.length - 1) : b;
-    return path == clean || path.startsWith('$clean/');
-  },
-);
+bool _withinBounds(String path, List<String> bounds) =>
+    bounds.any((root) => p.equals(root, path) || p.isWithin(root, path));
 
 void _checkDir(String dirPath, _Ctx ctx, {bool follow = true}) {
   final bounds = <String>[ctx.home, ctx.xdg];

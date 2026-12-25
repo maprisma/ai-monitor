@@ -3068,7 +3068,7 @@ class Store {
     return dead;
   });
 
-  /// Close open works whose owner process is no longer alive (reads `/proc` only).
+  /// Close open works whose owner process is no longer alive.
   int autoCloseOrphans() => _guard((db) {
     final rows = db.select(
       "SELECT id, owner_pid, owner_starttime FROM works WHERE status IN ('active','paused') "

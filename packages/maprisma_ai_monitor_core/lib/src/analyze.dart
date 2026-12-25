@@ -371,7 +371,7 @@ bool _isWithin(String path, List<String> allowedRoots) {
   if (rp == null) return false;
   for (final root in allowedRoots) {
     final rr = _realpathOrNull(root) ?? p.normalize(p.absolute(root));
-    if (rp == rr || rp.startsWith('$rr${Platform.pathSeparator}')) {
+    if (p.equals(rr, rp) || p.isWithin(rr, rp)) {
       return true;
     }
   }
@@ -513,10 +513,9 @@ List<String> _extractHeadings(String body) {
 
 String _displayPath(String path, String home) {
   if (home.isEmpty) return path;
-  if (path == home) return '~';
-  final prefix = '$home${Platform.pathSeparator}';
-  if (path.startsWith(prefix)) {
-    return '~/${path.substring(prefix.length)}';
+  if (p.equals(path, home)) return '~';
+  if (p.isWithin(home, path)) {
+    return '~/${p.split(p.relative(path, from: home)).join('/')}';
   }
   return path;
 }
@@ -769,7 +768,7 @@ String _remoteHost(String url) {
 
 bool? _commandExists(String cmd, String home, Map<String, String> env) {
   if (cmd.isEmpty) return null;
-  if (p.isAbsolute(cmd) || cmd.contains(Platform.pathSeparator)) {
+  if (p.isAbsolute(cmd) || cmd.contains('/') || cmd.contains(Platform.pathSeparator)) {
     var expanded = cmd;
     if (expanded == '~' && home.isNotEmpty) {
       expanded = home;
@@ -778,7 +777,10 @@ bool? _commandExists(String cmd, String home, Map<String, String> env) {
     }
     final info = fileIdentity(expanded, noFollow: false);
     if (info == null) return false;
-    return (info.mode & 0xf000) == 0x8000 && (info.mode & 0x49) != 0;
+    return (info.mode & 0xf000) == 0x8000 &&
+        (Platform.isWindows
+            ? (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').toLowerCase().split(';').contains(p.extension(expanded).toLowerCase())
+            : (info.mode & 0x49) != 0);
   }
   return whichCommand(cmd, env) != null;
 }

@@ -15,6 +15,8 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'windows_config_lock.dart';
+
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
@@ -506,7 +508,8 @@ String writeConfig(
   // §8.1: one exclusive flock on `config.json.lock` around read → change →
   // atomic replace (shared with the Omarchy plugin's writer).
   try {
-    return withFileLock(
+    final lock = Platform.isWindows ? withWindowsConfigLock : withFileLock;
+    return lock(
       '$path.lock',
       () => _writeConfigLocked(change, path, uid, environment),
     );

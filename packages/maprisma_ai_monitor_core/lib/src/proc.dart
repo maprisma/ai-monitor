@@ -11,7 +11,9 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
-const int maxPid = 4194304;
+import 'windows_process.dart';
+
+int get maxPid => Platform.isWindows ? 0xffffffff : 4194304;
 const int procStatReadLimit = 4096;
 
 /// Parsed process state from `/proc/<pid>/stat`.
@@ -24,7 +26,7 @@ ProcStatInfo? readProcStat(
   int? pid, {
   String procRoot = '/proc',
 }) {
-  if (!Platform.isLinux) return null;
+  if (!Platform.isLinux && procRoot == '/proc') return null;
   if (pid == null || pid < 1 || pid > maxPid) return null;
   final statPath = p.join(procRoot, '$pid', 'stat');
   final identity = fileIdentity(statPath, noFollow: true);
@@ -49,10 +51,13 @@ ProcStatInfo? readProcStat(
 
 /// Start time in clock ticks since boot (`/proc/<pid>/stat` field 22), or `null`.
 int? readStarttime(int? pid, {String procRoot = '/proc'}) =>
-    readProcStat(pid, procRoot: procRoot)?.starttime;
+    Platform.isWindows && procRoot == '/proc'
+        ? (pid == null ? null : inspectWindowsProcess(pid).start)
+        : readProcStat(pid, procRoot: procRoot)?.starttime;
 
 /// This process's own start time (`/proc/self/stat` field 22), or `null`.
 int? ownStarttime({String statPath = '/proc/self/stat'}) {
+  if (Platform.isWindows) return readStarttime(pid);
   if (!Platform.isLinux) return null;
   final bytes = readRegularBytes(
     statPath,
@@ -77,7 +82,12 @@ bool isOwnerAlive(
   String procRoot = '/proc',
   int? expectedUid,
 }) {
-  if (!Platform.isLinux) return true;
+  if (Platform.isWindows && procRoot == '/proc') {
+    final owner = inspectWindowsProcess(pid);
+    return owner.alive &&
+        (starttime == null || owner.start == null || owner.start == starttime);
+  }
+  if (!Platform.isLinux && procRoot == '/proc') return true;
   final info = readProcStat(pid, procRoot: procRoot);
   if (info == null) return false;
   final uid = expectedUid ?? fileOwnerUid;

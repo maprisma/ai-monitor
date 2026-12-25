@@ -152,7 +152,7 @@ description: Duplicate copy in Gemini folder.
   });
 
   test('MCP scanning parses JSON and Codex TOML without leaking env values, headers, or URL secrets', () {
-    final fakeBin = File(p.join(homeDir.path, 'bin', 'my-mcp'))
+    final fakeBin = File(p.join(homeDir.path, 'bin', Platform.isWindows ? 'my-mcp.exe' : 'my-mcp'))
       ..parent.createSync(recursive: true)
       ..writeAsStringSync('#!/bin/sh\n');
     chmodPath(fakeBin.path, 0x1ed);
@@ -185,7 +185,7 @@ description: Duplicate copy in Gemini folder.
       '.codex/config.toml',
       '''
 [mcp_servers.local-ok]
-command = "${fakeBin.path}"
+command = ${jsonEncode(fakeBin.path)}
 
 [mcp_servers.local-ok.env]
 CODEX_TOKEN = "codex-secret-value-never-show"
@@ -251,7 +251,7 @@ url = "https://codex:pw@api.codex.test/mcp?token=secretquery"
       '.codex/config.toml',
       '''
 [mcp_servers.real]
-command = "${fakeBin.path}"
+command = ${jsonEncode(fakeBin.path)}
 
 [mcp_servers.real.env]
 CERT = """
