@@ -164,8 +164,19 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
+  tray_host_.Initialize(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      WindowsTrayConfig{L"ai-monitor", L"Maprisma AI Journal",
+                        L"Maprisma AI Journal", true},
+      [this]() {
+        HWND hwnd = GetHandle();
+        if (hwnd) ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!tray_host_.ShouldStartHidden()) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -177,6 +188,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray_host_.Shutdown();
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_.reset();
@@ -200,6 +212,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  if (auto tray_res =
+          tray_host_.HandleMessage(hwnd, message, wparam, lparam)) {
+    return *tray_res;
   }
 
   switch (message) {

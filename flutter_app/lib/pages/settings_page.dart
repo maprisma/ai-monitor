@@ -464,6 +464,10 @@ class _MonitorSettingsPageState extends State<MonitorSettingsPage> {
         ),
         // Topic groups (task 07)
         TopicGroupsSection(state: state, disabled: configBlocked),
+        WindowsTraySettingsSection(
+          language: i18n.effectiveLanguage,
+          appTitle: 'Maprisma AI Journal',
+        ),
         if (updater != null)
           KeyedSubtree(
             key: _updatesKey,

@@ -19,6 +19,7 @@ import 'package:maprisma_core_kit/screenshot.dart'
         saveScreenshotNote,
         screenshotFolder,
         screenshotNoteLimit;
+import 'package:maprisma_ui/settings.dart' show TrayStrings, WindowsTrayClient;
 import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
@@ -98,6 +99,16 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
       sidePage: () => widget.state.hasSidePage,
       onBack: () => widget.state.goBack(),
     )..attach();
+
+    if (Platform.isWindows) {
+      final ts = TrayStrings(widget.state.i18n.effectiveLanguage);
+      unawaited(
+        WindowsTrayClient.defaultClient.setLabels(
+          open: '${ts.tr('Open')} – Maprisma AI Journal',
+          quit: ts.tr('Quit'),
+        ),
+      );
+    }
 
     _ownsUpdater = widget.updater == null;
     _updater = widget.updater ??

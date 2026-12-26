@@ -1,7 +1,7 @@
 name: maprisma_ai_monitor_core
 description: Pure-Dart core for Maprisma AI Monitor (SQLite v3 work log store, privacy sanitizing, MCP server, agent connector, reports, and view model).
 publish_to: none
-version: 0.3.9
+version: 0.3.10
 
 environment:
   sdk: ^3.9.0
@@ -18,7 +18,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_core_kit
       tag_pattern: v{{version}}
-    version: ^0.8.12
+    version: ^0.8.14
   path: ^1.9.1
   sqlite3: ^2.9.4
 

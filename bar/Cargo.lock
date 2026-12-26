@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-ai-monitor-bar"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "maprisma-kit-applet",
  "maprisma-kit-tray",
