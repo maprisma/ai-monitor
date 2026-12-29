@@ -129,7 +129,7 @@ packages:
       path: "../packages/maprisma_ai_monitor_core"
       relative: true
     source: path
-    version: "0.3.12"
+    version: "0.3.13"
   maprisma_core_kit:
     dependency: "direct main"
     description:
