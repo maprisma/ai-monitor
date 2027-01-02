@@ -142,6 +142,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
   }
 
   static String _readInstalledAppVersion({String fallback = '0.3.13'}) {
+    if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
     try {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));
