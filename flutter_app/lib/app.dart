@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -24,7 +23,6 @@ import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
 import 'package:maprisma_ui/window_style.dart' show WindowStyleWatcher;
-import 'package:path/path.dart' as p;
 
 import 'app_state.dart';
 import 'desktop_look.dart';
@@ -117,7 +115,7 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
             id: 'ai-monitor',
             repo: 'maprisma/ai-monitor',
             assetPrefix: 'Maprisma-AI-Journal',
-            version: _readInstalledAppVersion(),
+            version: readInstalledAppVersion(fallback: '0.0.0-dev'),
           ),
           language: widget.state.i18n.effectiveLanguage,
         );
@@ -139,26 +137,6 @@ class _AiMonitorAppState extends State<AiMonitorApp> with WidgetsBindingObserver
     if (widget.enableWindowKeepers) {
       _initWindowSizeKeeper();
     }
-  }
-
-  static String _readInstalledAppVersion({String fallback = '0.3.13'}) {
-    if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
-    try {
-      final exeDir = File(Platform.resolvedExecutable).parent.path;
-      final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));
-      if (file.existsSync()) {
-        final decoded = jsonDecode(file.readAsStringSync());
-        if (decoded is Map) {
-          final raw = decoded['version'];
-          if (raw is String && raw.trim().isNotEmpty) {
-            return raw.trim().split('+').first;
-          }
-        }
-      }
-    } on Object {
-      // Fall back to compile-time fallback (e.g. under flutter_tester).
-    }
-    return fallback;
   }
 
   void _initWindowSizeKeeper() {
